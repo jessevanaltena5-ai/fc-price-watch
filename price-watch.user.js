@@ -2,7 +2,7 @@
 // @name         FC Price Watch
 // @namespace    local.fc.price-watch
 // @author       Altenarista
-// @version      3.6.4
+// @version      3.6.5
 // @description  FC Price Watch met FUT.GG-PC-prijzen, PC-instapdoel, duidelijke zoekwaarschuwingen, handmatige live EA-BIN-scan met conservatieve limieten, stock-lijsten en QR-overdracht naar je telefoon.
 // @match        https://www.ea.com/*ultimate-team/web-app*
 // @match        https://www.easports.com/*ultimate-team/web-app*
@@ -8285,7 +8285,7 @@ function priceWatchMain(SCRIPT_VERSION) {
     alertOffToast: ["🔕 Melding uit", "🔕 Alerts off"],
     futbinButton: ["📊 Check echte verkopen", "📊 Check real sales"],
     futbinBusy: ["📊 {done}/{total}… stop", "📊 {done}/{total}… stop"],
-    futbinTitle: ["Zoekt voor de 🟢/🟡/🟠-kaarten op FUTBIN op waarvoor ze echt verkocht zijn. Pas daarna kan een kaart 70+ scoren. Eén kaart per paar seconden, max 30 per klik, 3 uur bewaard (na 45 min opnieuw als er ruimte is). Nog eens klikken = stoppen.", "Looks up on FUTBIN what the 🟢/🟡/🟠 cards really sold for. Only then can a card score 70+. One card every few seconds, max 30 per click, kept 3 hours (re-checked after 45 min when there is room). Click again = stop."],
+    futbinTitle: ["Zoekt voor de 🟢/🟡/🟠-kaarten op FUTBIN op waarvoor ze echt verkocht zijn. Pas daarna kan een kaart 70+ scoren. Ongeveer één kaart per seconde, max 30 per klik, 3 uur bewaard (na 45 min opnieuw als er ruimte is). Nog eens klikken = stoppen.", "Looks up on FUTBIN what the 🟢/🟡/🟠 cards really sold for. Only then can a card score 70+. About one card per second, max 30 per click, kept 3 hours (re-checked after 45 min when there is room). Click again = stop."],
     noCardsToCheck: ["Geen 🟢/🟡/🟠-kaarten om te checken.", "No 🟢/🟡/🟠 cards to check."],
     run: ["🔄 Run maken ({n})", "🔄 Start run ({n})"],
     runTitle: ["Maakt een run van de aangevinkte kaarten: per kaart het marktfilter met max. prijs = koopprijs. Zoeken en kopen doe je zelf.", "Makes a run of the ticked cards: a market filter per card with max price = buy price. You search and buy yourself."],
@@ -8538,7 +8538,7 @@ function priceWatchMain(SCRIPT_VERSION) {
     fbPausedTitle: ["De auto-check staat op pauze tot {time} na een FUTBIN-fout. Klik om nu toch te checken (dat beëindigt de pauze).", "The auto check is paused until {time} after a FUTBIN error. Click to check now anyway (that ends the pause)."],
     fbAutoDone: ["FUTBIN auto: {n} kaart(en) bijgewerkt", "FUTBIN auto: {n} card(s) updated"],
     autoFutbin: ["📊 Auto checken (alle kaarten, {n} per ronde)", "📊 Auto-check (all cards, {n} per round)"],
-    autoFutbinTitle: ["Na elke verversing van de sheet zoekt hij voor de beste {n} kaarten met winst (op score) vanzelf de echte FUTBIN-verkopen op. Alleen kaarten zonder check of met een check ouder dan 45 min; één per paar seconden. Werkt alleen op de pc met de web-app open. FUT.GG momentum: {m} per ronde met rustige pauzes (5-8 s), eerst ↩ draait, dan andere dips, ⏬ zakt nog, stijgers. Beide lijsten worden op de achtergrond ververst, zodat na verloop van tijd elke kaart gecheckt is (een check telt 3 uur).", "After every sheet refresh it looks up the real FUTBIN sales for the best {n} cards with profit (by score) by itself. Only cards without a check or with one older than 45 min; one every few seconds. Works only on the pc with the web app open. FUT.GG momentum: {m} per round with calm pauses (5-8 s), ↩ turning first, then other dips, ⏬ still falling, risers. Both lists refresh in the background, so in time every card is checked (a check counts 3 hours)."],
+    autoFutbinTitle: ["Na elke verversing van de sheet zoekt hij voor de beste {n} kaarten met winst (op score) vanzelf de echte FUTBIN-verkopen op. Alleen kaarten zonder check of met een check ouder dan 45 min; ongeveer één per seconde. Werkt alleen op de pc met de web-app open. FUT.GG momentum: {m} per ronde, eerst ↩ draait, dan andere dips, ⏬ zakt nog, stijgers. Beide lijsten worden op de achtergrond ververst, zodat na verloop van tijd elke kaart gecheckt is (een check telt 3 uur).", "After every sheet refresh it looks up the real FUTBIN sales for the best {n} cards with profit (by score) by itself. Only cards without a check or with one older than 45 min; about one per second. Works only on the pc with the web app open. FUT.GG momentum: {m} per round, ↩ turning first, then other dips, ⏬ still falling, risers. Both lists refresh in the background, so in time every card is checked (a check counts 3 hours)."],
     fbMissing: [" · niet gevonden: {list}", " · not found: {list}"],
     hitLine: ["🟢 {name}: nu {now} · koop ≤ {buy} · verkoop {sell} (+{profit})", "🟢 {name}: now {now} · buy ≤ {buy} · sell {sell} (+{profit})"],
     hitSales: [" · FUTBIN {n} verkopen/24u", " · FUTBIN {n} sales/24h"],
@@ -9710,7 +9710,7 @@ function priceWatchMain(SCRIPT_VERSION) {
   }
 
   // Search the player's name; remember every exact EA id seen on the way (other versions too).
-  async function futbinPathFor(card) {
+  async function futbinPathFor(card, paced) {
     const ids = futbinStore(FUTBIN_IDS_KEY);
     if (ids[card.id]) return ids[card.id];
     const baseId = card.id & 0xFFFFFF;
@@ -9718,6 +9718,7 @@ function priceWatchMain(SCRIPT_VERSION) {
     const words = card.name.split(/\s+/);
     const queries = [...new Set([card.name, words[words.length - 1], plain(words[words.length - 1])])];
     for (const query of queries) {
+      if (paced) await futbinSlot();
       const doc = await futbinHtml(`https://www.futbin.com/players?search=${encodeURIComponent(query)}`);
       let found = null;
       doc.querySelectorAll("tr.player-row").forEach(row => {
@@ -9740,7 +9741,7 @@ function priceWatchMain(SCRIPT_VERSION) {
         return found;
       }
       futbinSave(FUTBIN_IDS_KEY, ids);
-      await new Promise(resolve => window.setTimeout(resolve, 1500 + Math.random() * 1000));
+      if (!paced) await new Promise(resolve => window.setTimeout(resolve, 1500 + Math.random() * 1000));
     }
     return null;
   }
@@ -11013,11 +11014,12 @@ function priceWatchMain(SCRIPT_VERSION) {
     return { buy: Math.min(maxBuy, roundDownToStep(card.now)), sell: roundDownToStep(day[0]), day: day[0], dip: card.now / day[0] - 1 };
   }
 
-  async function futbinCheckCard(card, platform) {
+  async function futbinCheckCard(card, platform, paced) {
     const known = !!futbinStore(FUTBIN_IDS_KEY)[card.id];
-    const path = await futbinPathFor(card);
+    const path = await futbinPathFor(card, paced);
     if (!path) return { notFound: true };
-    if (!known) await new Promise(resolve => window.setTimeout(resolve, 1200 + Math.random() * 800)); // after a search only
+    if (paced) await futbinSlot();
+    else if (!known) await new Promise(resolve => window.setTimeout(resolve, 1200 + Math.random() * 800)); // after a search only
     const salesPath = path.replace("/player/", "/sales/");
     const doc = await futbinHtml(`https://www.futbin.com${salesPath}?platform=${futbinPlatform(platform)}`);
     const analysed = futbinAnalyse(doc, platform);
@@ -11029,12 +11031,13 @@ function priceWatchMain(SCRIPT_VERSION) {
     // Keep the store small: drop entries older than a day.
     Object.keys(store).forEach(key => { if (Date.now() - store[key].fetchedAt > 86400000) delete store[key]; });
     store[`${card.id}|${futbinPlatform(platform)}`] = { ...stats, v: FUTBIN_STATS_VERSION, path: salesPath, fetchedAt: Date.now() };
-    futbinSave(FUTBIN_SALES_KEY, store);
+    if (paced) futbinSaveSoon();
+    else futbinSave(FUTBIN_SALES_KEY, store);
     return stats;
   }
 
   // Check cards one by one (cached ones skipped); stops on the first FUTBIN error (blocked/rate limit).
-  // options: { max } = how many at most (default 30), { calm } = longer pauses (5-8 s) for big auto rounds,
+  // options: { max } = how many at most (default 30), { calm } = an auto round (same pace since 3.6.5),
   // { force } = check again even when the stored check is still recent.
   // Returns { done, error } of this round only (an old error from an earlier round never counts again).
   // One card by hand (🔁 in Flip, "Check FUTBIN" next to a card): right away, also while an auto round runs
@@ -11056,18 +11059,81 @@ function priceWatchMain(SCRIPT_VERSION) {
     return true;
   }
 
-  // Pace of the auto rounds: starts at ~2.5 s between cards, a bit faster after 30 clean checks (min 2 s),
-  // twice as slow after a block (max 8 s). A block pauses the auto check 5 min, then 20, then 60.
-  const FUTBIN_GAP_MIN = 2000;
+  // Pace of the rounds (v3.6.5): one shared clock for all lines, one FUTBIN request per futbinGap. Starts at 1 s
+  // (60/min), 10% faster after 40 clean checks (min 0.6 s = 100/min). FUTBIN itself answers in ~0.1 s; the old
+  // pauses per line were the slow part. After a block: twice as slow (max 8 s) and for 24 h never faster than
+  // 1.5x the gap that was blocked. Remembered over a reload. A block pauses the auto check 5 min, then 20, then 60.
+  const FUTBIN_PACE_KEY = "pt_futbin_pace_v1"; // { gap, floor, floorAt }
+  const FUTBIN_GAP_START = 1000;
+  const FUTBIN_GAP_MIN = 600;
   const FUTBIN_GAP_MAX = 8000;
-  let futbinGap = 2500;
+  let futbinGap = FUTBIN_GAP_START;
+  let futbinFloor = 0;
+  let futbinFloorAt = 0;
+  const futbinGapMin = () => Math.max(FUTBIN_GAP_MIN, Date.now() - futbinFloorAt < 24 * 3600000 ? futbinFloor : 0);
+  try {
+    const pace = JSON.parse(localStorage.getItem(FUTBIN_PACE_KEY) || "null") || {};
+    if (pace.floor > 0 && pace.floorAt > 0) { futbinFloor = Math.min(FUTBIN_GAP_MAX, pace.floor); futbinFloorAt = pace.floorAt; }
+    if (pace.gap > 0) futbinGap = Math.min(FUTBIN_GAP_MAX, Math.max(futbinGapMin(), pace.gap));
+  } catch (_) { /* start pace */ }
+  function futbinPaceSave() {
+    try { localStorage.setItem(FUTBIN_PACE_KEY, JSON.stringify({ gap: futbinGap, floor: futbinFloor, floorAt: futbinFloorAt })); } catch (_) { /* next time */ }
+  }
   let futbinCleanRun = 0;
   let futbinBlocks = 0;
   let futbinLastBlockAt = 0;
+  const futbinBlocked = error => /HTTP (403|429)|cloudflare|captcha/i.test(error || "");
+  function futbinPaceFaster() {
+    if (++futbinCleanRun < 40) return;
+    futbinCleanRun = 0;
+    futbinGap = Math.max(futbinGapMin(), Math.round(futbinGap * 0.9));
+    futbinPaceSave();
+  }
+  function futbinPaceBlocked() {
+    const now = Date.now();
+    if (now - futbinLastBlockAt > 2 * 3600000) futbinBlocks = 0;
+    futbinBlocks++;
+    futbinLastBlockAt = now;
+    futbinFloor = Math.min(FUTBIN_GAP_MAX, Math.max(Math.round(futbinGap * 1.5), now - futbinFloorAt < 24 * 3600000 ? futbinFloor : 0));
+    futbinFloorAt = now;
+    futbinGap = Math.min(FUTBIN_GAP_MAX, futbinGap * 2);
+    futbinCleanRun = 0;
+    futbinPaceSave();
+  }
+  // The next free moment for a FUTBIN request. Planned ahead, so a background tab (timers on whole seconds)
+  // keeps the same average pace. Throws FUTBIN_STOP when the round was stopped or failed meanwhile.
+  const FUTBIN_STOP = {};
+  let futbinNextAt = 0;
+  async function futbinSlot() {
+    const halted = () => futbinState.stop || futbinState.error;
+    if (halted()) throw FUTBIN_STOP;
+    const now = Date.now();
+    const at = Math.max(now, futbinNextAt);
+    futbinNextAt = at + futbinGap * (0.85 + Math.random() * 0.3);
+    if (at > now) await new Promise(resolve => window.setTimeout(resolve, at - now));
+    if (halted()) throw FUTBIN_STOP;
+  }
+  // During a round: save the (big) store at most every 5 s and redraw at most every 2 s.
+  let futbinSaveTimer = 0;
+  function futbinSaveSoon() {
+    if (!futbinSaveTimer) futbinSaveTimer = window.setTimeout(futbinSaveNow, 5000);
+  }
+  function futbinSaveNow() {
+    if (!futbinSaveTimer) return; // nothing waiting
+    window.clearTimeout(futbinSaveTimer);
+    futbinSaveTimer = 0;
+    futbinSave(FUTBIN_SALES_KEY, futbinStore(FUTBIN_SALES_KEY));
+  }
+  window.addEventListener("pagehide", futbinSaveNow);
+  let futbinDrawTimer = 0;
+  function futbinDrawSoon() {
+    if (futbinDrawTimer) return;
+    futbinDrawTimer = window.setTimeout(() => { futbinDrawTimer = 0; listeners.forEach(listener => listener()); }, 2000);
+  }
   const futbinMissingAt = {}; // cards FUTBIN did not find: auto rounds skip them for 3 h
   const futbinMissingRecently = card => Date.now() - (futbinMissingAt[card.id] || 0) < FUTBIN_FRESH_MS;
-  const FUTBIN_PARALLEL = 2; // auto rounds check 2 cards at the same time
-  const futbinPerCardMs = () => (futbinGap * 1.2 + 1500) / FUTBIN_PARALLEL; // gap + page time, per line
+  const FUTBIN_PARALLEL = 3; // lines per round, all on the shared clock
+  const futbinPerCardMs = () => futbinGap + 100;
   async function futbinCheckCards(cards, platform, quiet, options = {}) {
     if (futbinState.busy) return { done: 0, error: "", busy: true };
     if (!quiet) futbinAutoPause = 0; // checking by hand = you want FUTBIN now: the auto pause ends too
@@ -11080,31 +11146,32 @@ function priceWatchMain(SCRIPT_VERSION) {
     Object.assign(futbinState, { busy: true, done: 0, total: todo.length, error: "", stop: false });
     listeners.forEach(listener => listener());
     const missing = [];
-    // Auto rounds: FUTBIN_PARALLEL lines take cards from one queue (the second starts half a pause later);
-    // the first error stops both. Checks by hand: one line.
+    // FUTBIN_PARALLEL lines take cards from one queue; futbinSlot() sets the pace of all of them together,
+    // the first error stops every line.
     const queue = todo.slice();
-    const wait = ms => new Promise(resolve => window.setTimeout(resolve, ms));
-    const line = async index => {
-      if (index) await wait(futbinGap / 2 + Math.random() * 500);
+    const line = async () => {
       while (queue.length && !futbinState.stop && !futbinState.error) {
         const card = queue.shift();
         let result;
         try {
-          result = await futbinCheckCard(card, platform);
+          result = await futbinCheckCard(card, platform, true);
         } catch (error) {
-          if (!futbinState.error) futbinState.error = error && error.message ? error.message : String(error);
+          if (error !== FUTBIN_STOP && !futbinState.error) futbinState.error = error && error.message ? error.message : String(error);
           return;
         }
         if (result && result.notFound) { missing.push(card.name); futbinMissingAt[card.id] = Date.now(); futbinNotFoundAdd(card.id); }
         futbinState.done++;
-        if (++futbinCleanRun >= 30) { futbinGap = Math.max(FUTBIN_GAP_MIN, Math.round(futbinGap * 0.85)); futbinCleanRun = 0; }
-        listeners.forEach(listener => listener());
-        if (queue.length) await wait(options.calm ? futbinGap + Math.random() * futbinGap * 0.4 : 2500 + Math.random() * 1500);
+        futbinPaceFaster();
+        futbinDrawSoon();
       }
     };
     try {
-      await Promise.all(Array.from({ length: options.calm ? FUTBIN_PARALLEL : 1 }, (_, index) => line(index)));
+      await Promise.all(Array.from({ length: FUTBIN_PARALLEL }, line));
     } finally {
+      if (futbinBlocked(futbinState.error)) futbinPaceBlocked();
+      futbinSaveNow();
+      window.clearTimeout(futbinDrawTimer);
+      futbinDrawTimer = 0;
       futbinState.busy = false;
       listeners.forEach(listener => listener());
     }
@@ -11122,12 +11189,12 @@ function priceWatchMain(SCRIPT_VERSION) {
   // Auto (pc with FUT Genie only): after every fetched list a round over the cards whose FUTBIN check is
   // missing or older than 45 min, most important first. Both lists are fetched in the background (fodder.gg
   // every 10 min, FUT.GG every 15 min) while the web app is open, so in time every card of both lists is
-  // checked (a check is used for 3 h): 40 per round, rounds follow each other while cards are due,
-  // with an adaptive pause (~2.5 s, slower after a block).
-  const FUTBIN_AUTO_TOP = 40;
-  // FUT.GG momentum: 40 per round with calm pauses (about 6-10 min, well inside the 15-min refresh), in
+  // checked (a check is used for 3 h): 80 per round, rounds follow each other while cards are due,
+  // with an adaptive pause (1 s down to 0.6 s, slower after a block).
+  const FUTBIN_AUTO_TOP = 80;
+  // FUT.GG momentum: 80 per round (about 1-1.5 min at full pace), in
   // order: turning first (what you can act on), then dips without a label, still-falling cards last.
-  const MOMENTUM_AUTO_TOP = 40;
+  const MOMENTUM_AUTO_TOP = 80;
   const MOMENTUM_AUTO_ORDER = { turning: 0, none: 1, falling: 2 };
   let futbinAutoPause = 0;
   const futbinAutoWaiting = new Set(); // sources of auto rounds that wait for the running round
@@ -11168,14 +11235,7 @@ function priceWatchMain(SCRIPT_VERSION) {
     // from now on and a pause of 5, 20, then 60 min (the count resets after 2 h without a block); anything
     // else (time-out, network) 10 minutes. Clicking 📊 yourself ends the pause.
     if (result && result.error) {
-      const blocked = /HTTP (403|429)|cloudflare|captcha/i.test(result.error);
-      if (blocked) {
-        if (Date.now() - futbinLastBlockAt > 2 * 3600000) futbinBlocks = 0;
-        futbinBlocks++;
-        futbinLastBlockAt = Date.now();
-        futbinGap = Math.min(FUTBIN_GAP_MAX, futbinGap * 2);
-        futbinCleanRun = 0;
-      }
+      const blocked = futbinBlocked(result.error); // the pace itself is already slower (futbinPaceBlocked)
       futbinAutoPause = Date.now() + (blocked ? [5, 20, 60][Math.min(futbinBlocks, 3) - 1] : 10) * 60 * 1000;
       showToast(ft("fbAutoPaused", { time: formatTime(futbinAutoPause) }), false);
       listeners.forEach(listener => listener());

@@ -2,7 +2,7 @@
 // @name         FC Price Watch
 // @namespace    local.fc.price-watch
 // @author       Altenarista
-// @version      3.6.5
+// @version      3.6.6
 // @description  FC Price Watch met FUT.GG-PC-prijzen, PC-instapdoel, duidelijke zoekwaarschuwingen, handmatige live EA-BIN-scan met conservatieve limieten, stock-lijsten en QR-overdracht naar je telefoon.
 // @match        https://www.ea.com/*ultimate-team/web-app*
 // @match        https://www.easports.com/*ultimate-team/web-app*
@@ -389,6 +389,22 @@ function priceWatchMain(SCRIPT_VERSION) {
 
   let watchCache = null;
   const listeners = new Set();
+
+  // What every row of a list asks for again (market index, day prices, active pcs): worked out once per
+  // redraw. The memo lives until the current task ends and is dropped when the data behind it is saved.
+  // Values are shared: read only.
+  let taskMemo = null;
+  function onceNow(key, make) {
+    if (!taskMemo) {
+      taskMemo = new Map();
+      Promise.resolve().then(() => { taskMemo = null; });
+    }
+    if (taskMemo.has(key)) return taskMemo.get(key);
+    const value = make();
+    if (taskMemo) taskMemo.set(key, value); // a save inside make() dropped the memo
+    return value;
+  }
+  const onceReset = () => { taskMemo = null; };
 
   function getWatch() {
     if (watchCache) return watchCache;
@@ -816,7 +832,8 @@ function priceWatchMain(SCRIPT_VERSION) {
   }, true);
 
   // --- Live via your pc: the pc (with FUT Genie) puts your list + prices in your own secret GitHub gist
-  // every 5 minutes, the phone reads it every 2 minutes. With the token on the phone too, list changes made
+  // every 5 minutes, plus a small "live" file with the newest FUTBIN checks every minute (since 3.6.6). The
+  // phone asks every 20 s whether something is new. With the token on the phone too, list changes made
   // there go into a second file that the pc checks every minute and takes over. The requests (and the
   // GitHub token) live in the Tampermonkey part at the bottom of the file; this page talks to it via
   // "pt-relay-*" events.
@@ -829,7 +846,10 @@ function priceWatchMain(SCRIPT_VERSION) {
   const RELAY_LIST_FILE = "price-watch-phone-list.json";
   const RELAY_SETTINGS_FILE = "price-watch-phone-settings.json"; // settings changed on the phone, for the pc
   const RELAY_PUSH_MS = 5 * 60 * 1000;
-  const RELAY_PULL_MS = 2 * 60 * 1000;
+  const RELAY_PULL_MS = 2 * 60 * 1000; // pcs, and a phone without a token (GitHub allows it 60 requests an hour)
+  const RELAY_LIVE_FILE = "price-watch-live.json"; // checks since the last full file: { t, v, n, s, z }
+  const RELAY_LIVE_MS = 60 * 1000;
+  const RELAY_PHONE_MS = 20 * 1000; // phone with a token: an unchanged gist costs no data (ETag)
   const RELAY_LIST_CHECK_MS = 60 * 1000;
   const RELAY_FRESH_MS = 20 * 60 * 1000;
   let remotePrices = null;
@@ -1012,6 +1032,47 @@ function priceWatchMain(SCRIPT_VERSION) {
     });
   }
 
+  // The big parts (FUTBIN checks, day prices) travel packed: ~1.4 MB becomes ~350 KB of text, so the file
+  // stays under GitHub's 1 MB (above it every read needed a second download, and 1 in 3 checks was left out).
+  const canPack = () => typeof CompressionStream === "function" && typeof DecompressionStream === "function";
+  async function packRelay(value) {
+    const stream = new Blob([JSON.stringify(value)]).stream().pipeThrough(new CompressionStream("gzip"));
+    const bytes = new Uint8Array(await new Response(stream).arrayBuffer());
+    let text = "";
+    for (let i = 0; i < bytes.length; i += 0x8000) text += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+    return btoa(text);
+  }
+  // The file as an object, packed parts unpacked; the plain parts of older versions stay as they are.
+  async function readRelay(text) {
+    const data = JSON.parse(text);
+    if (!data || typeof data.z !== "string") return data;
+    if (!canPack()) throw new Error(L("deze browser is te oud voor de sync (iOS 16.4 of nieuwer nodig)", "this browser is too old for the sync (iOS 16.4 or newer needed)"));
+    const raw = atob(data.z);
+    const bytes = new Uint8Array(raw.length);
+    for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
+    Object.assign(data, JSON.parse(await new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream("gzip"))).text()));
+    delete data.z;
+    return data;
+  }
+  // Both files in one request. null = nothing changed since the last read; a file that is the same as last
+  // time comes back as "" (not worked out again).
+  let relayEtag = "";
+  const relaySeen = {};
+  async function pullFiles(force) {
+    const result = await relayCall("pullSet", { gistId: getRelay().gistId, files: [RELAY_FILE, RELAY_LIVE_FILE], etag: force ? "" : relayEtag });
+    if (!result || result.same) return null;
+    const pick = file => {
+      const text = result.files[file] || "";
+      return text && (force || relaySeen[file] !== text) ? text : "";
+    };
+    return { full: pick(RELAY_FILE), live: pick(RELAY_LIVE_FILE), result };
+  }
+  // Only once the content has been taken over, so a failed read is tried again.
+  function pulledFiles(files) {
+    Object.assign(relaySeen, files.result.files);
+    relayEtag = files.result.etag || "";
+  }
+
   // Phone: are the prices from the pc recent enough to count as live?
   function relayFresh() {
     return !pcDevice() && Date.now() - (getRelay().pricesAt || 0) < RELAY_FRESH_MS;
@@ -1047,7 +1108,8 @@ function priceWatchMain(SCRIPT_VERSION) {
     try { return JSON.parse(localStorage.getItem(DEVICES_KEY) || "{}") || {}; } catch (_) { return {}; }
   }
   // Pcs that wrote the gist in the last 15 minutes (this one always counts): [ids], sorted.
-  function activePcs() {
+  const activePcs = () => onceNow("pcs", activePcsNow);
+  function activePcsNow() {
     const me = deviceId();
     const seen = devicesSeen();
     const ids = Object.keys(seen).filter(id => id !== me && seen[id] && seen[id].pc && Date.now() - seen[id].at < 15 * 60000);
@@ -1103,6 +1165,7 @@ function priceWatchMain(SCRIPT_VERSION) {
     if (!incoming || typeof incoming !== "object") return;
     const seen = devicesSeen();
     Object.entries(incoming).forEach(([id, info]) => { if (info && info.at > ((seen[id] || {}).at || 0)) seen[id] = info; });
+    onceReset();
     try { localStorage.setItem(DEVICES_KEY, JSON.stringify(seen)); } catch (_) { /* next time */ }
   }
   // Everything that is merged (on pcs and the phone).
@@ -1118,6 +1181,7 @@ function priceWatchMain(SCRIPT_VERSION) {
     if (data.dev) mergeDevices(data.dev);
     if (data.dp) mergeDayPrices(data.dp);
     if (data.nf) mergeNotFound(data.nf);
+    if (data.mo) takeMomentum(data.mo);
   }
   // For the gist: this pc's calibration next to the others it knows; device heartbeats.
   function calibrationForRelay() {
@@ -1147,8 +1211,12 @@ function priceWatchMain(SCRIPT_VERSION) {
     if (!force && Date.now() - (relay.pcPulledAt || 0) < RELAY_PULL_MS) return;
     relayBusy = true;
     try {
-      const text = await relayCall("pull", { gistId: relay.gistId, file: RELAY_FILE });
-      if (text) mergeShared(JSON.parse(text));
+      const files = await pullFiles(force);
+      if (files) {
+        if (files.full) mergeShared(await readRelay(files.full));
+        if (files.live) mergeShared(await readRelay(files.live));
+        pulledFiles(files);
+      }
       saveRelay({ pcPulledAt: Date.now() });
     } catch (_) {
       saveRelay({ pcPulledAt: Date.now() }); // try again next interval
@@ -1173,15 +1241,53 @@ function priceWatchMain(SCRIPT_VERSION) {
       // Other pcs write the same file: merge their part in first, so nothing of theirs is overwritten.
       try {
         const remote = await relayCall("pull", { gistId: relay.gistId, file: RELAY_FILE });
-        if (remote) mergeShared(JSON.parse(remote));
+        if (remote) mergeShared(await readRelay(remote));
       } catch (_) { /* first push, or GitHub busy: send what we have */ }
       const data = { ...buildTransferData(), l: relay.phoneListAt || 0, s: transferStatusForRelay(), x: extraPrices(extraIds), cr: clubRiseForRelay(), bm: readJson(BOUGHT_KEY, {}), h: flipHistoryForRelay(), fb: futbinForRelay(), fs: flipSettingsForRelay(), mk: getMarketRaw(),
         sl: signalLog(), fc: calibrationForRelay(), dev: devicesForRelay(), dp: dayPricesForRelay(), nf: futbinNotFound(), ma: marketForRelay(), me: marketError ? [marketErrorAt, marketError.slice(0, 120)] : 0, v: SCRIPT_VERSION || "" };
-      relayFbSent = data.fb ? Object.keys(data.fb).length : 0;
+      const sent = data.fb ? Object.keys(data.fb).length : 0;
+      const newest = newestCheckAt(data.fb);
+      if (canPack()) {
+        data.z = await packRelay({ fb: data.fb, dp: data.dp, mo: momentumForRelay() });
+        delete data.fb;
+        delete data.dp;
+      }
       await relayCall("push", { gistId: relay.gistId, file: RELAY_FILE, content: JSON.stringify(data) });
+      relayFbSent = sent;
+      relayFullFbAt = newest;
+      relayLiveFbAt = newest;
+      relayLiveAt = Date.now();
       saveRelay({ sentAt: Date.now(), error: "" });
     } catch (error) {
       saveRelay({ sentAt: Date.now(), error: error.message }); // retry at the next interval, not right away
+    } finally {
+      relayBusy = false;
+    }
+  }
+  const newestCheckAt = fb => Object.values(fb || {}).reduce((max, entry) => Math.max(max, (entry && entry.fetchedAt) || 0), 0);
+  // Pc, between two full pushes: at most once a minute, and only with new FUTBIN checks, a small file with
+  // everything checked since the last full file. So a check is on the phone in about a minute, not 5-8.
+  let relayFullFbAt = 0; // newest check in the last full push (0: no full push yet in this tab)
+  let relayLiveFbAt = 0; // newest check sent at all
+  let relayLiveAt = 0;
+  async function pushLive() {
+    const relay = getRelay();
+    if (!pcDevice() || relayBusy || !relay.hasToken || !relay.gistId || !relayFullFbAt || !canPack()) return;
+    if (Date.now() - relayLiveAt < RELAY_LIVE_MS) return;
+    const all = futbinStore(FUTBIN_SALES_KEY);
+    const newest = newestCheckAt(all);
+    if (newest <= relayLiveFbAt) return;
+    const fb = {};
+    Object.keys(all).forEach(key => { if (all[key].fetchedAt > relayFullFbAt) fb[key] = relayRound(all[key]); });
+    relayBusy = true;
+    relayLiveAt = Date.now();
+    try {
+      const data = { t: Date.now(), v: SCRIPT_VERSION || "", n: Object.keys(fb).length, s: transferStatusForRelay(), z: await packRelay({ fb }) };
+      await relayCall("push", { gistId: relay.gistId, file: RELAY_LIVE_FILE, content: JSON.stringify(data) });
+      relayLiveFbAt = newest;
+      saveRelay({ error: "" });
+    } catch (error) {
+      saveRelay({ error: error.message }); // next minute again
     } finally {
       relayBusy = false;
     }
@@ -1238,49 +1344,81 @@ function priceWatchMain(SCRIPT_VERSION) {
   async function pullRelay(force) {
     const relay = getRelay();
     if (!relayReader(force) || relayBusy || !relay.gistId) return;
-    if (!force && Date.now() - (relay.receivedAt || 0) < RELAY_PULL_MS) return;
+    if (!force && Date.now() - (relay.receivedAt || 0) < (relay.hasToken ? RELAY_PHONE_MS : RELAY_PULL_MS)) return;
     relayBusy = true;
-    listeners.forEach(listener => listener());
+    if (force) listeners.forEach(listener => listener());
+    let quiet = false;
     try {
-      const data = JSON.parse(await relayCall("pull", { gistId: relay.gistId, file: RELAY_FILE }));
-      if (!data || !Array.isArray(data.w)) throw new Error(L("nog geen prijzen van je pc in de gist", "no prices from your PC in the gist yet"));
-      const pcListJson = JSON.stringify(data.w);
-      // Not while a list change from here is still waiting to be sent or to be taken over by the pc.
-      const localEdit = relay.hasToken && relay.listJson && listJsonNow() !== relay.listJson;
-      const pcHasOurList = (data.l || 0) >= (relay.listSentAt || 0);
-      const listPatch = {};
-      if (pcListJson !== relay.pcListJson && !localEdit && pcHasOurList) {
-        applyTransfer({ t: data.t, w: data.w, p: {} });
-        Object.assign(listPatch, { pcListJson, listJson: listJsonNow() });
+      const files = await pullFiles(force);
+      if (!files || (!files.full && !files.live)) {
+        quiet = !force && !relay.error; // nothing new: no redraw
+        if (files) pulledFiles(files);
+        if (files && !files.result.files[RELAY_FILE] && !relay.pricesAt) throw new Error(L("nog geen prijzen van je pc in de gist", "no prices from your PC in the gist yet"));
+        if (quiet) relay.receivedAt = Date.now();
+        else saveRelay({ receivedAt: Date.now(), error: "" });
+        return;
       }
-      const store = getRemotePrices();
-      Object.entries({ ...(data.x || {}), ...(data.p || {}) }).forEach(([id, value]) => {
-        if (Array.isArray(value) && value[0] > 0) store[id] = value;
-      });
-      try {
-        localStorage.setItem(REMOTE_KEY, JSON.stringify(store));
-      } catch (_) {
-        // Kept in memory for this session.
+      if (files.full) takeRelay(await readRelay(files.full));
+      if (files.live) {
+        const live = await readRelay(files.live);
+        if (live && typeof live === "object") {
+          if (live.fb) syncFutbinFromRelay(live.fb);
+          const newer = live.t > (getRelay().pricesAt || 0);
+          if (newer && live.s && typeof live.s === "object") saveRelay({ pcTransfer: live.s });
+          if (newer && live.n > 0) saveRelay({ pcLiveAt: live.t });
+        }
       }
-      if (data.s && typeof data.s === "object") listPatch.pcTransfer = data.s;
-      if (data.cr && typeof data.cr === "object") listPatch.pcClubRise = data.cr;
-      if (data.bm && typeof data.bm === "object") writeJson(BOUGHT_KEY, { ...data.bm, ...readJson(BOUGHT_KEY, {}) });
-      if (data.h && typeof data.h === "object") syncFlipHistory(data.h); // flip price history of the pc
-      mergeShared(data); // also the market index of the pc (newest wins) // FUTBIN checks, breadth, signal logs, fodder calibration of all pcs
-      listPatch.pcFb = data.fb ? Object.keys(data.fb).length : -1; // -1: the pc doesn't send them (older version)
-      listPatch.pcVersion = data.v || "";
-      if (data.fs && syncFlipSettings(data.fs)) {
-        const flip = getFlip();
-        if (flip.source === "futgg") loadMomentum(false); else if (flip.token) loadFlipSheet(false);
-      }
-      saveRelay({ receivedAt: Date.now(), pricesAt: data.t, ...listPatch, error: "" });
+      pulledFiles(files);
+      saveRelay({ receivedAt: Date.now(), error: "" });
     } catch (error) {
       saveRelay({ receivedAt: Date.now(), error: error.message });
     } finally {
       relayBusy = false;
-      listeners.forEach(listener => listener());
+      if (!quiet) listeners.forEach(listener => listener());
     }
   }
+  // Phone: take over the pc's full file.
+  function takeRelay(data) {
+    const relay = getRelay();
+    if (!data || !Array.isArray(data.w)) throw new Error(L("nog geen prijzen van je pc in de gist", "no prices from your PC in the gist yet"));
+    const pcListJson = JSON.stringify(data.w);
+    // Not while a list change from here is still waiting to be sent or to be taken over by the pc.
+    const localEdit = relay.hasToken && relay.listJson && listJsonNow() !== relay.listJson;
+    const pcHasOurList = (data.l || 0) >= (relay.listSentAt || 0);
+    const listPatch = {};
+    if (pcListJson !== relay.pcListJson && !localEdit && pcHasOurList) {
+      applyTransfer({ t: data.t, w: data.w, p: {} });
+      Object.assign(listPatch, { pcListJson, listJson: listJsonNow() });
+    }
+    const store = getRemotePrices();
+    Object.entries({ ...(data.x || {}), ...(data.p || {}) }).forEach(([id, value]) => {
+      if (Array.isArray(value) && value[0] > 0) store[id] = value;
+    });
+    try {
+      localStorage.setItem(REMOTE_KEY, JSON.stringify(store));
+    } catch (_) {
+      // Kept in memory for this session.
+    }
+    if (data.s && typeof data.s === "object") listPatch.pcTransfer = data.s;
+    if (data.cr && typeof data.cr === "object") listPatch.pcClubRise = data.cr;
+    if (data.bm && typeof data.bm === "object") writeJson(BOUGHT_KEY, { ...data.bm, ...readJson(BOUGHT_KEY, {}) });
+    if (data.h && typeof data.h === "object") syncFlipHistory(data.h); // flip price history of the pc
+    mergeShared(data); // FUTBIN checks, market index (newest wins), breadth, signal logs, fodder calibration of all pcs
+    listPatch.pcFb = data.fb ? Object.keys(data.fb).length : -1; // -1: the pc doesn't send them (older version)
+    listPatch.pcVersion = data.v || "";
+    if (data.fs && syncFlipSettings(data.fs)) {
+      const flip = getFlip();
+      if (flip.source === "futgg") loadMomentum(false); else if (flip.token) loadFlipSheet(false);
+    }
+    saveRelay({ pricesAt: data.t, ...listPatch });
+  }
+  // Phone: back in the web app (iOS stops a page in the background) → read right away.
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden || !relayStarted || pcDevice()) return;
+    const soon = () => { if (Date.now() - (getRelay().receivedAt || 0) >= 5000) { getRelay().receivedAt = 0; pullRelay(false); } };
+    soon();
+    window.setTimeout(soon, 2500); // a read was still busy when the page came back
+  });
 
   let relayStarted = false;
   function startRelay() {
@@ -1290,15 +1428,24 @@ function priceWatchMain(SCRIPT_VERSION) {
       .then(() => checkPhoneList(true))
       .then(() => { pushRelay(false); return pullRelay(true); })
       .then(() => pushPhoneList(false));
+    let ticks = 0;
+    let ticking = false;
     window.setInterval(async () => {
-      await checkPhoneList(false);
-      await checkPhoneSettings();
-      await pushRelay(false);
-      await pcPullShared(false);
-      await pullRelay(false);
-      await pushPhoneList(false);
-      flipHistoryTick();
-    }, 30 * 1000);
+      if (ticking) return;
+      ticking = true;
+      try {
+        await checkPhoneList(false);
+        await checkPhoneSettings();
+        await pushRelay(false);
+        await pushLive();
+        await pcPullShared(false);
+        await pullRelay(false);
+        await pushPhoneList(false);
+        if (++ticks % 3 === 0) flipHistoryTick();
+      } finally {
+        ticking = false;
+      }
+    }, 10 * 1000);
   }
 
   // --- Lowest market price: explicit user action only, with conservative request limits ---
@@ -2626,7 +2773,7 @@ function priceWatchMain(SCRIPT_VERSION) {
       status.textContent = relayBusy
         ? L(`${summary} · prijzen van je pc ophalen…`, `${summary} · fetching prices from your PC…`)
         : relayFresh()
-          ? L(`${summary} · via je pc · prijzen van ${formatTime(relay.pricesAt)} · ververst elke 2 min`, `${summary} · via your PC · prices from ${formatTime(relay.pricesAt)} · refreshed every 2 min`) + relayError
+          ? L(`${summary} · via je pc · prijzen van ${formatTime(relay.pricesAt)} · ververst vanzelf`, `${summary} · via your PC · prices from ${formatTime(relay.pricesAt)} · refreshes by itself`) + relayError
           : relay.pricesAt
             ? L(`${summary} · laatste prijzen van je pc: ${formatDayTime(relay.pricesAt)} (web app op je pc dicht?)`, `${summary} · latest prices from your PC: ${formatDayTime(relay.pricesAt)} (web app on your PC closed?)`) + relayError
             : (pricesFrom
@@ -2638,19 +2785,30 @@ function priceWatchMain(SCRIPT_VERSION) {
     const renderFodder = buildFodderSection(root);
     const renderTransfers = buildTransferSection(root);
     const renderFlip = buildFlipSection(root);
-    buildTabs(root, {
+    // Only the open tab is drawn (Flip alone is ~700 rows); the others when you open them. Flip in the
+    // background once a minute for its badge and the signal log. Players is light and has a badge too.
+    const renderers = { lists: renderStock, fodder: renderFodder, transfers: renderTransfers, flip: renderFlip };
+    let flipDrawnAt = 0;
+    let ready = false;
+    const drawTab = name => {
+      if (!renderers[name]) return;
+      if (name === "flip") flipDrawnAt = Date.now();
+      renderers[name]();
+    };
+    const sections = {
       watch: card,
       fodder: root.querySelector(".pt-fodder-card"),
       lists: root.querySelector(".pt-stock-card"),
       transfers: root.querySelector(".pt-transfer-card"),
       flip: root.querySelector(".pt-flip-card")
-    });
+    };
+    buildTabs(root, sections, name => { if (ready) drawTab(name); });
+    ready = true;
     return () => {
       renderRows();
-      renderStock();
-      renderFodder();
-      renderTransfers();
-      renderFlip();
+      Object.keys(renderers).forEach(name => {
+        if (sections[name].style.display !== "none" || (name === "flip" && Date.now() - flipDrawnAt >= 60000)) drawTab(name);
+      });
     };
   }
 
@@ -9220,7 +9378,9 @@ function priceWatchMain(SCRIPT_VERSION) {
   // Since the 2-line scan (~35 checks a minute) 160 KB (~124 checks) was too small: checks between two
   // pushes never reached the phone. Now every fresh check goes (≈ 500 checks ≈ 600 KB, ~100 KB gzipped
   // over the wire), numbers rounded; past the limit the newest go first, as before.
-  const RELAY_FB_MAX_BYTES = 750 * 1024;
+  // Since 3.6.6 the checks travel packed (gzip): 1200 KB ≈ 225 KB packed ≈ 300 KB in the file.
+  const RELAY_FB_MAX_BYTES = 750 * 1024; // a browser that can't pack
+  const RELAY_FB_MAX_PACKED = 2000 * 1024;
   const relayRound = value => (Array.isArray(value) ? value.map(relayRound)
     : value && typeof value === "object" ? Object.fromEntries(Object.entries(value).map(([k, v]) => [k, relayRound(v)]))
     : typeof value === "number" && !Number.isInteger(value) ? Math.round(value * 1000) / 1000 : value);
@@ -9231,10 +9391,11 @@ function priceWatchMain(SCRIPT_VERSION) {
       .sort((a, b) => b[1].fetchedAt - a[1].fetchedAt);
     const out = {};
     let bytes = 2;
+    const limit = canPack() ? RELAY_FB_MAX_PACKED : RELAY_FB_MAX_BYTES;
     for (const [key, full] of entries) {
       const entry = relayRound(full);
       const text = JSON.stringify(entry);
-      if (bytes + text.length + key.length + 4 > RELAY_FB_MAX_BYTES) break;
+      if (bytes + text.length + key.length + 4 > limit) break;
       out[key] = entry;
       bytes += text.length + key.length + 4;
     }
@@ -9249,7 +9410,7 @@ function priceWatchMain(SCRIPT_VERSION) {
       if (!store[key] || store[key].fetchedAt < entry.fetchedAt) { store[key] = entry; changed++; }
     });
     Object.keys(store).forEach(key => { if (Date.now() - store[key].fetchedAt > 86400000) delete store[key]; });
-    if (changed) futbinSave(FUTBIN_SALES_KEY, store);
+    if (changed) futbinSaveSoon(); // together with other saves: the store is over 1 MB
     return changed;
   }
   // Flip settings pc → phone ("fs"): link, source, platform, max price, min profit. The newest change wins,
@@ -10057,7 +10218,8 @@ function priceWatchMain(SCRIPT_VERSION) {
     try { return JSON.parse(localStorage.getItem(FB_INDEX_KEY) || "{}") || {}; } catch (_) { return {}; }
   }
   let marketReadCache = null; // { raw, value }: the despiked copy of the stored index (read only)
-  function getMarket() {
+  const getMarket = () => onceNow("market", readMarket);
+  function readMarket() {
     let raw = "{}";
     try { raw = localStorage.getItem(FB_INDEX_KEY) || "{}"; } catch (_) { raw = "{}"; }
     if (marketReadCache && marketReadCache.raw === raw) return JSON.parse(JSON.stringify(marketReadCache.value));
@@ -10068,6 +10230,7 @@ function priceWatchMain(SCRIPT_VERSION) {
     return JSON.parse(JSON.stringify(value));
   }
   function saveMarket(value) {
+    onceReset();
     try { localStorage.setItem(FB_INDEX_KEY, JSON.stringify(value)); } catch (_) { /* next fetch */ }
   }
   function marketParse(doc) {
@@ -10117,7 +10280,8 @@ function priceWatchMain(SCRIPT_VERSION) {
     }
   }
   // now, change over 6 / 24 / 72 h and vs the 7-day average (null = not known); only when < 3 h old.
-  function marketStats(platform) {
+  const marketStats = platform => onceNow(`stats|${futbinPlatform(platform)}`, () => marketStatsNow(platform));
+  function marketStatsNow(platform) {
     const set = getMarket()[futbinPlatform(platform)];
     if (!set || !set.live || set.live.length < 2 || Date.now() - set.at > 3 * 3600000) return null;
     const live = set.live;
@@ -10167,6 +10331,9 @@ function priceWatchMain(SCRIPT_VERSION) {
   }
   const marketFallCache = {};
   function marketFalling(platform, now = Date.now()) {
+    return onceNow(`fall|${futbinPlatform(platform)}|${Math.floor(now / 60000)}`, () => marketFallingCached(platform, now));
+  }
+  function marketFallingCached(platform, now) {
     const key = futbinPlatform(platform);
     const stamp = `${(getMarket()[key] || {}).at || 0}|${(marketFallStore()[key] || {}).at || 0}|${Math.floor(now / 60000)}`;
     const hit = marketFallCache[key];
@@ -10220,6 +10387,7 @@ function priceWatchMain(SCRIPT_VERSION) {
     return false;
   }
   function mergeMarketShared(incoming) {
+    onceReset();
     if (!incoming || typeof incoming !== "object") return;
     if (incoming.fall && typeof incoming.fall === "object") {
       const store = marketFallStore();
@@ -10265,15 +10433,25 @@ function priceWatchMain(SCRIPT_VERSION) {
   // A card's own dip vs the market: whole-market drops and a market still falling make it risky.
   const MARKET_CRASH = -0.05; // smoothed 24 h change of the FUTBIN index
   // FUT calendar in UK time: promos drop Friday 18:00, TOTW Wednesday 18:00, rewards Thursday.
+  let ukTimeFormat = null;
+  const ukTimeCache = new Map(); // minute → { day, hour }: asked for every card, and slow to work out
   function ukTime(t = Date.now()) {
+    const minute = Math.floor(t / 60000);
+    const hit = ukTimeCache.get(minute);
+    if (hit) return hit;
+    let value;
     try {
-      const parts = new Intl.DateTimeFormat("en-GB", { timeZone: "Europe/London", weekday: "short", hour: "2-digit", minute: "2-digit", hour12: false }).formatToParts(new Date(t));
+      if (!ukTimeFormat) ukTimeFormat = new Intl.DateTimeFormat("en-GB", { timeZone: "Europe/London", weekday: "short", hour: "2-digit", minute: "2-digit", hour12: false });
+      const parts = ukTimeFormat.formatToParts(new Date(t));
       const get = type => (parts.find(part => part.type === type) || {}).value || "";
-      return { day: ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"].indexOf(get("weekday")), hour: (Number(get("hour")) % 24) + Number(get("minute")) / 60 };
+      value = { day: ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"].indexOf(get("weekday")), hour: (Number(get("hour")) % 24) + Number(get("minute")) / 60 };
     } catch (_) {
       const d = new Date(t);
-      return { day: d.getUTCDay(), hour: d.getUTCHours() + d.getUTCMinutes() / 60 };
+      value = { day: d.getUTCDay(), hour: d.getUTCHours() + d.getUTCMinutes() / 60 };
     }
+    if (ukTimeCache.size > 3000) ukTimeCache.clear();
+    ukTimeCache.set(minute, value);
+    return value;
   }
   // No green from Thursday 17:00 to Friday 21:00 UK: the new promo's supply is about to hit.
   function promoWindow(t = Date.now()) { const u = ukTime(t); return (u.day === 4 && u.hour >= 17) || (u.day === 5 && u.hour < 21); }
@@ -10963,6 +11141,7 @@ function priceWatchMain(SCRIPT_VERSION) {
     return changed;
   }
   function dayPriceSave(store) {
+    onceReset();
     const keys = Object.keys(store);
     if (keys.length > 1500) keys.slice(0, keys.length - 1500).forEach(key => delete store[key]);
     try { localStorage.setItem(DAYPRICE_KEY, JSON.stringify(store)); } catch (_) { /* next time */ }
@@ -11000,9 +11179,9 @@ function priceWatchMain(SCRIPT_VERSION) {
     if (futbinYoung(fb) || (fb.h72 && fb.h72.state === "downLong")) return null;
     const mk = marketStats(platform);
     if (!mk || mk.s24 == null || mk.s24 <= -0.02 || marketCrash(platform) || marketFalling(platform, now)) return null;
-    const bounce = indexBouncedYesterday(platform, now);
+    const bounce = onceNow(`bounce|${futbinPlatform(platform)}`, () => indexBouncedYesterday(platform, now));
     if (bounce == null || bounce < 0.015) return null;
-    const entry = dayPriceStore()[`${card.id}|${futbinPlatform(platform)}`];
+    const entry = onceNow("dayPrices", dayPriceStore)[`${card.id}|${futbinPlatform(platform)}`];
     if (!entry) return null;
     const day = entry.d[ukDateKey(now - 24 * 3600000)];
     if (!day || day[1] < 8) return null;
@@ -11116,7 +11295,7 @@ function priceWatchMain(SCRIPT_VERSION) {
   // During a round: save the (big) store at most every 5 s and redraw at most every 2 s.
   let futbinSaveTimer = 0;
   function futbinSaveSoon() {
-    if (!futbinSaveTimer) futbinSaveTimer = window.setTimeout(futbinSaveNow, 5000);
+    if (!futbinSaveTimer) futbinSaveTimer = window.setTimeout(futbinSaveNow, pcDevice() ? 5000 : 20000);
   }
   function futbinSaveNow() {
     if (!futbinSaveTimer) return; // nothing waiting
@@ -11302,21 +11481,55 @@ function priceWatchMain(SCRIPT_VERSION) {
         into.set(id, card);
       });
       momentumPages++;
-      listeners.forEach(listener => listener());
+      if (!(momentumData && momentumData[platform])) listeners.forEach(listener => listener()); // page counter: only without a list
       page = json && json.next ? Number(json.next) : 0;
       if (page) await new Promise(resolve => window.setTimeout(resolve, 400 + Math.random() * 400));
     }
+  }
+
+  // The list is 48 pages of ~290 KB: on a phone about a minute of work. So the pc sends its list along (packed)
+  // and the phone uses it up to 30 min; it only fetches the pages itself when the pc's list is older.
+  const MOMENTUM_PC_MS = 30 * 60 * 1000;
+  function momentumForRelay() {
+    const out = {};
+    Object.entries(momentumData || {}).forEach(([key, set]) => {
+      if (set && Array.isArray(set.cards) && Date.now() - set.at < MOMENTUM_PC_MS) out[key] = { at: set.at, cards: set.cards };
+    });
+    return Object.keys(out).length ? out : undefined;
+  }
+  function takeMomentum(incoming) {
+    if (pcDevice() || !incoming || typeof incoming !== "object") return; // a pc fetches its own (that starts its FUTBIN round)
+    let changed = false;
+    ["pc", "console"].forEach(key => {
+      const set = incoming[key];
+      if (!set || !(set.at > 0) || !Array.isArray(set.cards) || !set.cards.length) return;
+      if (set.at <= ((momentumData && momentumData[key] && momentumData[key].at) || 0)) return;
+      momentumData = { ...(momentumData || {}), [key]: { at: set.at, cards: set.cards, pc: true } };
+      changed = true;
+    });
+    if (changed) { try { localStorage.setItem(MOMENTUM_KEY, JSON.stringify(momentumData)); } catch (_) { /* memory only */ } }
+  }
+  const momentumFresh = set => !!set && Date.now() - set.at < (set.pc ? MOMENTUM_PC_MS : MOMENTUM_REFRESH_MS);
+  // Phone: first what the pc has (at most ~10 s).
+  async function momentumFromPc(platform) {
+    const gist = getRelay().gistId;
+    if (!gist || !relayReader(false)) return false;
+    const until = Date.now() + 10000;
+    pullRelay(false);
+    while (relayBusy && Date.now() < until) await new Promise(resolve => window.setTimeout(resolve, 200));
+    return momentumFresh(momentumData && momentumData[platform]);
   }
 
   function loadMomentum(force) {
     const state = getFlip();
     if (momentumLoading) return momentumLoading;
     const current = momentumData && momentumData[state.platform];
-    if (!force && current && Date.now() - current.at < MOMENTUM_REFRESH_MS) return Promise.resolve(false);
+    if (!force && momentumFresh(current)) return Promise.resolve(false);
     const platform = state.platform;
     momentumError = "";
     momentumPages = 0;
     momentumLoading = (async () => {
+      if (!force && await momentumFromPc(platform)) return false;
       const cards = new Map();
       await momentumFetch(24, platform, cards);
       await momentumFetch(6, platform, cards);
@@ -11873,6 +12086,7 @@ function priceWatchMain(SCRIPT_VERSION) {
       render();
     }
     let shown = [];
+    let rowCache = new Map(); // "id|holo" -> { sig, tr, tick, nowCell }: rows that look the same are kept
     // Filter box: words match the name (accents ignored); also score>70, score<50, <100k, >20k, draait,
     // zakt, gecheckt, groen (en: turning, falling, checked, green). All words must match.
     let filterText = "";
@@ -12431,10 +12645,26 @@ function priceWatchMain(SCRIPT_VERSION) {
       }
 
       drawLeaks(shown);
-      tbody.textContent = "";
+      const nextRows = new Map();
+      const nodes = [];
+      const nowTitle = item => (item.nowSrc === "index" ? ft("d_nowIndex", { time: formatTime(futggPricesAt) }) : item.src === "futgg" ? ft("d_nowList") : ft("d_nowFodderOnly"));
       shown.forEach(row => {
         const { card: item, calc, opp } = row;
         const open = expanded.has(item.id);
+        const rowKey = `${item.id}|${item.holo ? 1 : 0}|${item.src || ""}`;
+        const leak = leakAdvice(item);
+        const sig = JSON.stringify([flipLang(), state.platform, open, calc.status, calc.buy, calc.sell, calc.profit, calc.pct, calc.gap, calc.bid, calc.move, calc.leakNamed, calc.night, calc.warnings,
+          calc.futbin ? [calc.futbin.fetchedAt, calc.futbin.sales24, calc.futbin.sellThrough] : 0, opp ? [opp.score, opp.level, opp.change24] : 0, leak ? [leak.dir, leak.lines] : 0,
+          item.name, item.rating, item.rarity, item.now, item.nowSrc, item.m24, item.m6, item.change, item.url, (item.trend || []).slice(-7)]);
+        const known = rowCache.get(rowKey);
+        if (known && known.sig === sig && !nextRows.has(rowKey)) {
+          known.tick.checked = isTicked(row);
+          known.nowCell.title = nowTitle(item);
+          nextRows.set(rowKey, known);
+          nodes.push(known.tr);
+          if (open) nodes.push(detailRow(row));
+          return;
+        }
         const tr = el("tr", `pt-flip-row pt-flip-row-${calc.status}${open ? " pt-flip-open" : ""}`);
         tr.title = ft("rowTitle");
         tr.addEventListener("click", event => {
@@ -12472,7 +12702,6 @@ function priceWatchMain(SCRIPT_VERSION) {
         const nameLine = el("div", "pt-fx-name");
         nameLine.append(el("b", "pt-cheapest-main", item.name), el("span", "pt-fx-meta", `${item.rating} · ${item.rarity}`));
         if (item.holo) nameLine.appendChild(el("span", "pt-fx-pill", "✨"));
-        const leak = leakAdvice(item);
         if (leak) {
           const pill = el("span", `pt-fx-pill ${leak.dir === "down" ? "pt-fx-pill-bad" : "pt-fx-pill-good"}`, leak.dir === "down" ? "📰⬇" : leak.dir === "up" ? "📰⬆" : "📰💰");
           pill.title = leak.lines.join("\n");
@@ -12511,7 +12740,7 @@ function priceWatchMain(SCRIPT_VERSION) {
         };
         const noPrice = !(calc.buy > 0);
         const nowCell = num(money(item.now), `pt-m-v pt-flip-now${calc.status === "buy" ? " pt-fx-at" : ""}`, ft("h_now"));
-        nowCell.title = item.nowSrc === "index" ? ft("d_nowIndex", { time: formatTime(futggPricesAt) }) : item.src === "futgg" ? ft("d_nowList") : ft("d_nowFodderOnly");
+        nowCell.title = nowTitle(item);
         const profitCell = num(noPrice ? "—" : signed(calc.profit), "pt-m-v " + (noPrice ? "pt-muted" : calc.profit > 0 ? "pt-flip-plus" : "pt-flip-minus"), ft("h_profit"));
         profitCell.title = noPrice ? "" : `${ft("profitTitle", { buy: money(calc.buy), sell: money(calc.sell) })} · ${calc.pct.toFixed(1)}%`;
         // 24 h and 6 h: FUT.GG momentum, or fodder.gg (24 h change / history, 6 h from the hourly points).
@@ -12527,8 +12756,18 @@ function priceWatchMain(SCRIPT_VERSION) {
           num(noPrice ? "—" : money(calc.sell), "pt-m-v" + (noPrice ? " pt-muted" : ""), ft("h_sell")), profitCell,
           pctCell(change24, ft(item.src === "futgg" ? "mTrendTitle" : "trendTodayTitle"), ft("h_24")), pctCell(change6, item.src === "futgg" ? ft("mTrendTitle") : "", ft("h_6")),
           salesCell, (() => { const more = el("td", "pt-col-more"); more.appendChild(el("span", "pt-fx-chev", "›")); return more; })());
-        tbody.appendChild(tr);
-        if (open) tbody.appendChild(detailRow(row));
+        nextRows.set(rowKey, { sig, tr, tick, nowCell });
+        nodes.push(tr);
+        if (open) nodes.push(detailRow(row));
+      });
+      rowCache = nextRows;
+      // Put the rows in order; a row already in its place isn't touched.
+      const keep = new Set(nodes);
+      [...tbody.children].forEach(node => { if (!keep.has(node)) node.remove(); });
+      let at = tbody.firstChild;
+      nodes.forEach(node => {
+        if (node === at) at = at.nextSibling;
+        else tbody.insertBefore(node, at);
       });
       updateCount();
     }
@@ -12577,7 +12816,7 @@ function priceWatchMain(SCRIPT_VERSION) {
     }
     if (relay.pcFb === -1) return L(`⚠ je pc stuurt nog geen FUTBIN-checks: update Price Watch op je pc (die heeft ${relay.pcVersion || "een oude versie"})`, `⚠ your PC doesn't send FUTBIN checks yet: update Price Watch on your PC (it has ${relay.pcVersion || "an old version"})`);
     if (relay.pcFb == null) return L("📥 wacht op je pc…", "📥 waiting for your PC…");
-    return L(`📥 ${relay.pcFb} FUTBIN-checks van je pc${relay.receivedAt ? ` (${formatTime(relay.receivedAt)})` : ""} · ${stored} bewaard`, `📥 ${relay.pcFb} FUTBIN checks from your PC${relay.receivedAt ? ` (${formatTime(relay.receivedAt)})` : ""} · ${stored} stored`) + warn;
+    return L(`📥 ${relay.pcFb} FUTBIN-checks van je pc${relay.pricesAt ? ` (${formatTime(Math.max(relay.pricesAt, relay.pcLiveAt || 0))})` : ""} · ${stored} bewaard`, `📥 ${relay.pcFb} FUTBIN checks from your PC${relay.pricesAt ? ` (${formatTime(Math.max(relay.pricesAt, relay.pcLiveAt || 0))})` : ""} · ${stored} stored`) + warn;
   }
 
   // Phone cards show the column name above a value: copy each header text onto the cells of its column.
@@ -12748,7 +12987,7 @@ function priceWatchMain(SCRIPT_VERSION) {
     document.body.appendChild(box); // above EA's own bars, not inside the page's scroll area
   }
 
-  function buildTabs(root, sections) {
+  function buildTabs(root, sections, onShow) {
     const bar = el("div", "pt-tabs");
     const buttons = {};
     const show = name => {
@@ -12759,6 +12998,7 @@ function priceWatchMain(SCRIPT_VERSION) {
       } catch (_) {
         // Remembering the tab is a convenience only.
       }
+      if (onShow) onShow(name);
       if (name === "flip") flipOnShow();
       if (name === "fodder") {
         loadFodderMarket(false);
@@ -14288,7 +14528,20 @@ function priceWatchMain(SCRIPT_VERSION) {
     PriceWatchViewController.prototype.viewDidAppear = function () {
       EAViewController.prototype.viewDidAppear.apply(this, arguments);
       const view = this.getView();
-      this._ptListener = () => view.render();
+      // The first redraw right away, more within 250 ms become one (a sync alone asked for 3-4).
+      let drawnAt = 0;
+      let drawTimer = 0;
+      const draw = () => {
+        drawTimer = 0;
+        if (listeners.has(this._ptListener)) view.render();
+        drawnAt = Date.now();
+      };
+      this._ptListener = () => {
+        if (drawTimer) return;
+        const wait = drawnAt + 250 - Date.now();
+        if (wait <= 0) draw();
+        else drawTimer = window.setTimeout(draw, wait);
+      };
       listeners.add(this._ptListener);
       this._ptTimer = window.setInterval(() => refreshGeniePrices(false), 30 * 1000);
       view.render();
@@ -16487,6 +16740,7 @@ button.pt-hk-x:hover { color: #ff6b7d; background: rgba(255, 107, 125, .1); }
   .pt-flip-card .pt-fx-table, .pt-flip-card .pt-fx-table tbody { display: block; width: 100%; }
   .pt-flip-card .pt-fx-table thead { display: none; }
   .pt-flip-card tr.pt-flip-row { -webkit-tap-highlight-color: rgba(76, 180, 255, .15); display: flex; flex-wrap: wrap; align-items: center; margin: 0 0 8px; padding: 9px 10px 9px 8px; border: 1px solid rgba(148, 178, 230, .12); border-left: 4px solid rgba(148, 178, 230, .28); border-radius: 14px; background: rgba(255, 255, 255, .035); }
+  .pt-flip-card tr.pt-flip-row:not(.pt-flip-open) { content-visibility: auto; contain-intrinsic-size: auto 104px; }
   .pt-flip-card tr.pt-flip-row-buy { border-left-color: #2fe39a; background: rgba(47, 227, 154, .06); }
   .pt-flip-card tr.pt-flip-row-near { border-left-color: #f5c451; }
   .pt-flip-card tr.pt-flip-row-risk { border-left-color: #ff9f5a; }
@@ -16767,7 +17021,7 @@ button.pt-hk-x:hover { color: #ff6b7d; background: rgba(255, 107, 125, .1); }
       installSalesCheckPanel();
       startClubRise();
       importPendingTransfer();
-      // Pc: send list + prices to the gist every 5 min. Phone: read them every 2 min.
+      // Pc: send list + prices to the gist every 5 min, new checks every minute. Phone: look every 20 s.
       startRelay();
       migrateFromPaletools().catch(error => console.warn(L("Price Watch: overnemen uit Paletools mislukt.", "Price Watch: importing from Paletools failed."), error));
     }
@@ -16883,7 +17137,8 @@ const PW_GM = (() => {
           } catch (_) {
             // Not JSON (raw file or error page).
           }
-          resolve({ status: response.status, json, text: String(response.responseText || "") });
+          const etag = String(response.responseHeaders || "").match(/^etag:\s*(.+?)\s*$/im);
+          resolve({ status: response.status, json, text: String(response.responseText || ""), etag: etag ? etag[1] : "" });
         },
         onerror: () => reject(new Error(L("GitHub niet bereikbaar", "GitHub not reachable"))),
         ontimeout: () => reject(new Error(L("GitHub antwoordt niet (time-out)", "GitHub not responding (timeout)")))
@@ -16984,6 +17239,37 @@ const PW_GM = (() => {
     throw new Error(L(`ophalen mislukt: ${githubError(response)}`, `fetching failed: ${githubError(response)}`));
   }
 
+  // Several files in one request. etag: the one of the previous read; unchanged → { same: true } (no data).
+  async function pullSet(gistId, files, etag) {
+    const token = getValue(TOKEN_KEY);
+    const response = await request("GET", `${gistUrl(gistId)}?t=${Date.now()}`, undefined,
+      { ...(token ? auth(token) : {}), ...(etag ? { "If-None-Match": etag } : {}) });
+    if (response.status === 304) return { same: true };
+    const out = {};
+    if (response.status === 200 && response.json && response.json.files) {
+      const owner = response.json.owner && response.json.owner.login;
+      if (owner) setValue(RAW_KEY, `https://gist.githubusercontent.com/${owner}/${gistId}/raw/`);
+      for (const file of files) {
+        const found = response.json.files[file];
+        if (!found) continue;
+        if (!found.truncated) { out[file] = found.content; continue; }
+        const raw = await request("GET", found.raw_url);
+        if (raw.status !== 200) throw new Error(L(`ophalen mislukt: ${githubError(raw)}`, `fetching failed: ${githubError(raw)}`));
+        out[file] = raw.text;
+      }
+      return { files: out, etag: response.etag };
+    }
+    const rawUrl = rawBase(getValue(RAW_KEY));
+    if (response.status === 403 && rawUrl) { // GitHub limits the API: the raw files
+      for (const file of files) {
+        const raw = await request("GET", `${rawUrl}${encodeURIComponent(file)}?t=${Date.now()}`);
+        if (raw.status === 200) out[file] = raw.text;
+      }
+      if (Object.keys(out).length) return { files: out, etag: "" };
+    }
+    throw new Error(L(`ophalen mislukt: ${githubError(response)}`, `fetching failed: ${githubError(response)}`));
+  }
+
   // Pc → phone: the token as a QR code linking to "…/web-app/#pwt=TOKEN&pwg=GIST". Drawn here into the
   // page's empty box, so the token doesn't pass through the page's events.
   function drawTokenQr(targetId, base, gistId) {
@@ -17031,6 +17317,8 @@ const PW_GM = (() => {
         return true;
       case "pull":
         return pull(message.gistId, message.file);
+      case "pullSet":
+        return pullSet(message.gistId, message.files, message.etag);
       case "tokenQr":
         return drawTokenQr(message.targetId, message.base, message.gistId);
       case "ntfyStatus":

@@ -2,7 +2,7 @@
 // @name         FC Price Watch
 // @namespace    local.fc.price-watch
 // @author       Altenarista
-// @version      3.6.6
+// @version      3.6.7
 // @description  FC Price Watch met FUT.GG-PC-prijzen, PC-instapdoel, duidelijke zoekwaarschuwingen, handmatige live EA-BIN-scan met conservatieve limieten, stock-lijsten en QR-overdracht naar je telefoon.
 // @match        https://www.ea.com/*ultimate-team/web-app*
 // @match        https://www.easports.com/*ultimate-team/web-app*
@@ -1182,6 +1182,7 @@ function priceWatchMain(SCRIPT_VERSION) {
     if (data.dp) mergeDayPrices(data.dp);
     if (data.nf) mergeNotFound(data.nf);
     if (data.mo) takeMomentum(data.mo);
+    if (data.pr) mergePromos(data.pr);
   }
   // For the gist: this pc's calibration next to the others it knows; device heartbeats.
   function calibrationForRelay() {
@@ -1244,7 +1245,7 @@ function priceWatchMain(SCRIPT_VERSION) {
         if (remote) mergeShared(await readRelay(remote));
       } catch (_) { /* first push, or GitHub busy: send what we have */ }
       const data = { ...buildTransferData(), l: relay.phoneListAt || 0, s: transferStatusForRelay(), x: extraPrices(extraIds), cr: clubRiseForRelay(), bm: readJson(BOUGHT_KEY, {}), h: flipHistoryForRelay(), fb: futbinForRelay(), fs: flipSettingsForRelay(), mk: getMarketRaw(),
-        sl: signalLog(), fc: calibrationForRelay(), dev: devicesForRelay(), dp: dayPricesForRelay(), nf: futbinNotFound(), ma: marketForRelay(), me: marketError ? [marketErrorAt, marketError.slice(0, 120)] : 0, v: SCRIPT_VERSION || "" };
+        sl: signalLog(), fc: calibrationForRelay(), dev: devicesForRelay(), dp: dayPricesForRelay(), nf: futbinNotFound(), pr: promoData || undefined, ma: marketForRelay(), me: marketError ? [marketErrorAt, marketError.slice(0, 120)] : 0, v: SCRIPT_VERSION || "" };
       const sent = data.fb ? Object.keys(data.fb).length : 0;
       const newest = newestCheckAt(data.fb);
       if (canPack()) {
@@ -10463,23 +10464,101 @@ function priceWatchMain(SCRIPT_VERSION) {
   // Weekdays (specials, 30 days): cheapest Sat-Tue, dearest Wed-Thu. New content at 18:00 UK can drop
   // prices 10-20% (store packs), so nothing is bought 17:30-18:30 UK. Rewards Thu/Sun ~08:00 UK: prices
   // fall the first hour (trading group), so don't list then and buy from 09:00.
-  // Big promos: older promo cards and icons fell (effects: FUTBIN promo calendar, last year). Dates checked
-  // 22 Nov 2026 with EA's own news: Thunderstruck came a week early (Team 1 Fri 20 Nov, Team 2 27 Nov,
-  // returning TOTW 25 Nov - 4 Dec). Season 3 starts Thu 3 Dec with Winter Wildcards, exact day not announced:
-  // the Friday after Thunderstruck ends (4 Dec) is the earliest, so warn from then. TOTY: no date yet.
+  // Big promos: older promo cards and icons mostly fell. Dates and effects come from FUTBIN's promo calendar
+  // (3.6.7): the pc reads it every 12 h and shares it with the phone. guess = projected by FUTBIN (same weekday
+  // as last year), not confirmed. The list below is only used until the first read.
+  let clockCache = null;
+  const PROMO_URL = "https://www.futbin.com/27/promo-calendar";
+  const PROMO_KEY = "pt_promo_calendar_v1"; // { at, list: [{ name, at, guess, fx: { pc, ps } }] }
+  const PROMO_REFRESH_MS = 12 * 3600000;
+  const PROMO_RETRY_MS = 30 * 60000;
   const BIG_PROMOS = [
-    { name: "Thunderstruck Team 2", at: Date.UTC(2026, 10, 27, 18), drop: true,
-      nl: "Team 1 (20 nov) liet oudere promokaarten al zakken; vorig jaar −16% op dag 1 en −24% na 4 weken, iconen −19% (−42% na 4 weken)",
-      en: "Team 1 (20 Nov) already pulled older promo cards down; last year −16% on day 1 and −24% after 4 weeks, icons −19% (−42% after 4 weeks)" },
-    { name: "Winter Wildcards", at: Date.UTC(2026, 11, 4, 18), drop: true,
-      nl: "verwacht vanaf vr 4 dec (EA noemt nog geen dag); vorig jaar zakten oudere promokaarten −19% op dag 1 en −15% na een week, iconen −19% / −22%",
-      en: "expected from Fri 4 Dec (EA hasn't named the day yet); last year older promo cards fell −19% on day 1 and −15% after a week, icons −19% / −22%" },
-    { name: "TOTY", at: Date.UTC(2027, 0, 15, 18), drop: false,
-      nl: "datum nog niet bekend; vorig jaar stegen oudere promokaarten juist: +19% na een week, +57% na 4 weken",
-      en: "date not known yet; last year older promo cards rose instead: +19% after a week, +57% after 4 weeks" }
+    { name: "Winter Wildcards", at: Date.UTC(2026, 11, 18, 18), guess: true,
+      fx: { pc: { y: "FC 26", o: [-18.5, -15.1, -1.8], i: [-19.2, -22.2, -20.9] }, ps: { y: "FC 26", o: [-21.8, -20.5, -8], i: [-23.1, -24.6, -21.8] } } },
+    { name: "TOTY", at: Date.UTC(2027, 0, 15, 18), guess: true, fx: { pc: { y: "FC 26", o: [3.4, 19, 56.9], i: [-2.6, 1.4, 10] } } }
   ];
+  const promoListOk = data => !!data && data.at > 0 && Array.isArray(data.list) && data.list.length > 0 &&
+    data.list.every(promo => promo && typeof promo.name === "string" && promo.at > 0);
+  let promoData = null;
+  try { promoData = JSON.parse(localStorage.getItem(PROMO_KEY) || "null"); } catch (_) { /* built-in list */ }
+  if (!promoListOk(promoData)) promoData = null;
+  function savePromos(data) {
+    promoData = data;
+    clockCache = null;
+    try { localStorage.setItem(PROMO_KEY, JSON.stringify(data)); } catch (_) { /* memory only */ }
+  }
+  // Phone and other pcs: the newest read wins.
+  function mergePromos(incoming) {
+    if (promoListOk(incoming) && incoming.at <= Date.now() + 3600000 && incoming.at > (promoData ? promoData.at : 0)) savePromos(incoming);
+  }
+  function promoParse(doc) {
+    const clean = node => node.textContent.replace(/\s+/g, " ").trim();
+    const effect = (row, side) => {
+      const out = {};
+      row.querySelectorAll(`.promo-calendar-effect-cell .platform-${side}-only tbody tr`).forEach(line => {
+        const label = line.querySelector("th");
+        const name = label ? clean(label) : "";
+        const values = [...line.querySelectorAll("td.promo-calendar-effect-value")].slice(0, 3).map(cell => {
+          const n = parseFloat(clean(cell).replace(/−/g, "-"));
+          return Number.isFinite(n) ? n : null;
+        });
+        const key = /^older promo/i.test(name) ? "o" : /^icons/i.test(name) ? "i" : "";
+        if (!key || out[key] || values.length !== 3) return; // last year's row comes first and is complete
+        out[key] = values;
+        if (key === "o") out.y = (name.match(/FC \d+/) || [""])[0];
+      });
+      return out.o ? out : null;
+    };
+    const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    const rows = [...doc.querySelectorAll("tr.promo-calendar-row")];
+    const list = [];
+    doc.querySelectorAll("button.promo-calendar-marker[data-promo-event]").forEach(marker => {
+      const match = (marker.getAttribute("aria-label") || "").match(/^(.+), \w{3} (\d{1,2}) (\w{3}) (\d{4}), (.+)$/);
+      const month = match ? months.indexOf(match[3]) : -1;
+      if (month < 0) return;
+      let at = Date.UTC(Number(match[4]), month, Number(match[2]), 18);
+      at -= (ukTime(at).hour - 18) * 3600000; // 18:00 UK, also in summer
+      const row = rows.find(tr => tr.getAttribute("data-promo-event") === marker.getAttribute("data-promo-event"));
+      const pc = row && effect(row, "pc");
+      const ps = row && effect(row, "ps");
+      list.push({ name: match[1].slice(0, 40), at, guess: /projected/i.test(match[5]), fx: { ...(pc ? { pc } : {}), ...(ps ? { ps } : {}) } });
+    });
+    return list.sort((a, b) => a.at - b.at);
+  }
+  let promoBusy = false;
+  let promoTriedAt = 0;
+  async function loadPromos() {
+    const now = Date.now();
+    if (!pcDevice() || promoBusy || now < futbinAutoPause || now - promoTriedAt < PROMO_RETRY_MS) return;
+    if (promoData && now - promoData.at < PROMO_REFRESH_MS) return;
+    promoBusy = true;
+    promoTriedAt = now;
+    try {
+      const list = promoParse(await futbinHtml(PROMO_URL));
+      if (!list.length) throw new Error("no promos on the page");
+      savePromos({ at: Date.now(), list });
+      listeners.forEach(listener => listener());
+    } catch (error) {
+      console.warn(L("Price Watch: promokalender ophalen mislukt, vorige datums blijven staan.", "Price Watch: reading the promo calendar failed, keeping the previous dates."), error);
+    } finally {
+      promoBusy = false;
+    }
+  }
+  window.setInterval(loadPromos, 60 * 1000);
+  // The next big promo: from a week before until a day after, with its effect on your platform in words.
   function bigPromoNear(t = Date.now()) {
-    return BIG_PROMOS.find(promo => t >= promo.at - 7 * 86400000 && t < promo.at + 86400000) || null;
+    const promo = (promoData ? promoData.list : BIG_PROMOS).find(item => t >= item.at - 7 * 86400000 && t < item.at + 86400000);
+    if (!promo) return null;
+    const fx = promo.fx || {};
+    const e = fx[futbinPlatform(getFlip().platform)] || fx.pc || fx.ps;
+    const pct = value => (value == null ? "?" : `${value < 0 ? "−" : "+"}${Math.abs(Math.round(value))}%`);
+    const both = values => `${pct(values[0])} / ${pct(values[1])}`;
+    const drop = e ? Math.min(e.o[0] || 0, e.o[1] || 0) <= -3 : true; // unknown effect: warn
+    const nl = [promo.guess ? "datum verwacht door FUTBIN, nog niet bevestigd" : "",
+      e ? `${e.y ? `${e.y}: ` : ""}oudere promokaarten ${both(e.o)} (na 1 / 7 dagen)${e.i ? `, iconen ${both(e.i)}` : ""}` : ""].filter(Boolean).join("; ");
+    const en = [promo.guess ? "date expected by FUTBIN, not confirmed yet" : "",
+      e ? `${e.y ? `${e.y}: ` : ""}older promo cards ${both(e.o)} (after 1 / 7 days)${e.i ? `, icons ${both(e.i)}` : ""}` : ""].filter(Boolean).join("; ");
+    return { name: promo.name, at: promo.at, guess: !!promo.guess, drop, nl, en };
   }
 
   // --- 📰 Leaks (v3.5.13) ---------------------------------------------------------------------------
@@ -10576,7 +10655,6 @@ function priceWatchMain(SCRIPT_VERSION) {
     const chance = hits.some(leak => leak.dir === "up" && t < leak.at && !risen);
     return { dir: down ? "down" : chance ? "up" : "sell", lines };
   }
-  let clockCache = null;
   function tradeClock(t = Date.now()) {
     const minute = Math.floor(t / 60000);
     if (clockCache && clockCache.minute === minute && clockCache.lang === flipLang()) return clockCache.value;
@@ -10621,8 +10699,8 @@ function priceWatchMain(SCRIPT_VERSION) {
     const promo = bigPromoNear(t);
     if (promo && promo.drop) {
       const day = new Date(promo.at).toLocaleDateString(flipLang() === "en" ? "en-GB" : "nl-NL", { weekday: "short", day: "numeric", month: "short" });
-      nl += ` · ⚠️ ${promo.name} ${day}`;
-      en += ` · ⚠️ ${promo.name} ${day}`;
+      nl += ` · ⚠️ ${promo.name} ${day}${promo.guess ? " (verwacht)" : ""}`;
+      en += ` · ⚠️ ${promo.name} ${day}${promo.guess ? " (expected)" : ""}`;
     }
     const title = [
       L("Wanneer kopen en te koop zetten (FUTBIN-data, jouw tijd):", "When to buy and list (FUTBIN data, your time):"),
@@ -14913,7 +14991,7 @@ function priceWatchMain(SCRIPT_VERSION) {
       parts.push(`draai: ${turn.level}${turn.breadth ? ` (${Math.round(turn.breadth.up * 100)}% specials stijgt)` : ""}`);
       if (promoWindow(now)) parts.push("promo-venster (do 17:00–vr 21:00 UK)");
       const promo = bigPromoNear(now);
-      if (promo) parts.push(`grote promo: ${promo.name} ${when(promo.at)}`);
+      if (promo) parts.push(`grote promo: ${promo.name} ${when(promo.at)}${promo.guess ? " (verwacht)" : ""}`);
       out.push(`Markt: ${parts.join(" · ")}`);
       const leaks = activeLeaks(now);
       if (leaks.length) out.push(`Leaks: ${leaks.map(leak => `${leak.dir === "down" ? "⬇" : "⬆"} ${leak.title} ${when(leak.at)}`).join(" · ")}`);
@@ -17381,6 +17459,7 @@ try {
        (/^[/]\d{2}[/]sales[/]\d+[/][a-z0-9-]+$/.test(parsed.pathname) && /^[?]platform=(pc|ps)$/.test(parsed.search)) ||
        (/^[/]\d{2}[/]market$/.test(parsed.pathname) && !parsed.search) || // market index (Index 100), pc only, every 30 min
        (/^[/]\d{2}[/]popular$/.test(parsed.pathname) && !parsed.search) || // meta tab: popular players, every hour
+       (/^[/]\d{2}[/]promo-calendar$/.test(parsed.pathname) && !parsed.search) || // big promo dates, pc only, every 12 h
        (/^[/]\d{2}[/]fodder-prices$/.test(parsed.pathname) && /^[?]ratings=\d{2}(,\d{2})*&range=\d{1,3}$/.test(parsed.search))); // fodder prices per rating, every 3 h
     const htmlPage = fodderWatch || futbinPage;
     if (parsed.protocol !== "https:" || (parsed.hostname !== "r2.fut.gg" && !cheapestApi && !htmlPage)) {

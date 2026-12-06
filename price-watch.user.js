@@ -2,7 +2,7 @@
 // @name         FC Price Watch
 // @namespace    local.fc.price-watch
 // @author       Altenarista
-// @version      3.7.2
+// @version      3.7.3
 // @description  FC Price Watch met FUT.GG-PC-prijzen, PC-instapdoel, duidelijke zoekwaarschuwingen, handmatige live EA-BIN-scan met conservatieve limieten, stock-lijsten en QR-overdracht naar je telefoon.
 // @match        https://www.ea.com/*ultimate-team/web-app*
 // @match        https://www.easports.com/*ultimate-team/web-app*
@@ -6826,9 +6826,13 @@ function priceWatchMain(SCRIPT_VERSION) {
           // round uses the cheapest players by the current prices. Falls back to the cached prices.
           cycleRefreshing = true;
           next.disabled = true;
+          next.textContent = L("⏳ Nieuwe prijzen…", "⏳ New prices…");
           const listId = run.listId;
           loadFodderCheapest(true); // FUT Genie (pc) in the background
-          Promise.race([Promise.all([loadFutggCheapest(true), refreshFutggPrices(true), list.clubStock ? loadClubOwned(list.fodderRatings).catch(() => null) : null]), new Promise(resolve => window.setTimeout(resolve, list.clubStock ? 20000 : 8000))])
+          // Club stock: the club is read again in the background (takes ~15 s) for the round after this one;
+          // this round uses what is known now (your unassigned buys were already counted at the start).
+          if (list.clubStock) loadClubOwned(list.fodderRatings).catch(() => null);
+          Promise.race([Promise.all([loadFutggCheapest(true), refreshFutggPrices(true)]), new Promise(resolve => window.setTimeout(resolve, 8000))])
             .catch(() => null)
             .then(() => {
               cycleRefreshing = false;

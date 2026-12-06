@@ -2,7 +2,7 @@
 // @name         FC Price Watch
 // @namespace    local.fc.price-watch
 // @author       Altenarista
-// @version      3.7.1
+// @version      3.7.2
 // @description  FC Price Watch met FUT.GG-PC-prijzen, PC-instapdoel, duidelijke zoekwaarschuwingen, handmatige live EA-BIN-scan met conservatieve limieten, stock-lijsten en QR-overdracht naar je telefoon.
 // @match        https://www.ea.com/*ultimate-team/web-app*
 // @match        https://www.easports.com/*ultimate-team/web-app*
@@ -7316,10 +7316,10 @@ function priceWatchMain(SCRIPT_VERSION) {
   // a card listed under its price is more likely among the many just above your target.
   const FODDER_TARGET_RANGE = 1.1;
 
-  function cyclePicks(rating) {
+  function cyclePicks(rating, overrideLimit) {
     const target = Number((getFodder().targets[rating] || {}).max) || 0;
-    if (target > 0) {
-      const limit = target * FODDER_TARGET_RANGE;
+    if (overrideLimit > 0 || target > 0) {
+      const limit = overrideLimit > 0 ? overrideLimit : target * FODDER_TARGET_RANGE;
       const picks = new Map();
       // FUT.GG's cheapest-by-rating list first (freshest price, also specials), then the per-card PC feed.
       (futggCheapestFor(rating) || []).forEach(item => {
@@ -7385,8 +7385,24 @@ function priceWatchMain(SCRIPT_VERSION) {
   function clubStockPicks(rating, owned) {
     return cyclePicks(rating).filter(item => !item.special && item.entry.id <= 0xFFFFFF && !owned.has(item.entry.id));
   }
-  function picksFor(rating, owned) {
-    return owned ? clubStockPicks(rating, owned) : cyclePicks(rating);
+  // 💲 Market price (club stock): every player at its own current price (no undercut), and only players
+  // around the floor of that rating: up to 10% above the typical cheapest (median of the 5 cheapest).
+  function clubMarketLimit(rating) {
+    const cheapest = cheapestForRating(rating).filter(item => !item.special);
+    const floor = fodderTypical(rating) || (cheapest[0] ? cheapest[0].price : 0);
+    return floor > 0 ? floor * FODDER_TARGET_RANGE : 0;
+  }
+  function clubMarketPicks(rating, owned) {
+    const limit = clubMarketLimit(rating);
+    if (!limit) return [];
+    return cyclePicks(rating, limit).filter(item => !item.special && item.entry.id <= 0xFFFFFF && !owned.has(item.entry.id));
+  }
+  function picksFor(rating, owned, market) {
+    return owned ? (market ? clubMarketPicks(rating, owned) : clubStockPicks(rating, owned)) : cyclePicks(rating);
+  }
+  // Cycle entry; with 💲 market price the max BIN is that player's own current price.
+  function cyclePlayerFor(item, rating, target, market) {
+    return fodderCyclePlayer(item, rating, market && item.price > 0 ? item.price : target);
   }
 
   // Start a run over the cheapest players of one or more ratings (lowest rating first, cheapest first
@@ -7398,12 +7414,14 @@ function priceWatchMain(SCRIPT_VERSION) {
       if (!ratings.length) return false;
       showToast(L("🏠 Club lezen…", "🏠 Reading club…"), true);
       loadClubOwned(ratings).then(owned => {
-        const before = ratings.reduce((sum, rating) => sum + cyclePicks(rating).length, 0);
-        if (!buildFodderCycle(ratings, owned)) {
+        const market = !!getFodder().clubMarket;
+        const all = rating => (market ? cyclePicks(rating, clubMarketLimit(rating)) : cyclePicks(rating)).filter(item => !item.special).length;
+        const before = ratings.reduce((sum, rating) => sum + all(rating), 0);
+        if (!buildFodderCycle(ratings, owned, market)) {
           showToast(L("🏠 Je hebt al deze spelers al in je club 👍", "🏠 You already have all these players 👍"), true);
           return;
         }
-        const left = ratings.reduce((sum, rating) => sum + clubStockPicks(rating, owned).length, 0);
+        const left = ratings.reduce((sum, rating) => sum + picksFor(rating, owned, market).length, 0);
         showToast(L(`🏠 Club stock: ${left} spelers die je nog niet hebt (${before - left} overgeslagen)`, `🏠 Club stock: ${left} players you don't have yet (${before - left} skipped)`), true);
       }).catch(error => {
         console.warn("Price Watch:", error);
@@ -7414,13 +7432,13 @@ function priceWatchMain(SCRIPT_VERSION) {
     return buildFodderCycle(ratings, null);
   }
 
-  function buildFodderCycle(ratings, owned) {
+  function buildFodderCycle(ratings, owned, market) {
     const state = getFodder();
-    ratings = [].concat(ratings).filter(rating => picksFor(rating, owned).length).sort((a, b) => a - b);
+    ratings = [].concat(ratings).filter(rating => picksFor(rating, owned, market).length).sort((a, b) => a - b);
     if (!ratings.length) return false;
     const players = ratings.flatMap(rating => {
       const target = (state.targets[rating] || {}).max || null;
-      return picksFor(rating, owned).map(item => fodderCyclePlayer(item, rating, target));
+      return picksFor(rating, owned, market).map(item => cyclePlayerFor(item, rating, target, market));
     });
     const id = `fodder-r${ratings.join("-")}`;
     const stock = getStock();
@@ -7435,7 +7453,8 @@ function priceWatchMain(SCRIPT_VERSION) {
       fodderRatings: ratings,
       mode: owned ? "bin" : state.mode,
       clubStock: !!owned,
-      name: (owned ? "🏠 " : "") + L(`${ratings.join("+")}-rated ${owned ? "club stock" : ratings.some(rating => (state.targets[rating] || {}).max) ? "rond je doel" : "goedkoopste"}`, `${ratings.join("+")}-rated ${owned ? "club stock" : ratings.some(rating => (state.targets[rating] || {}).max) ? "around your target" : "cheapest"}`),
+      clubMarket: !!(owned && market),
+      name: (owned ? "🏠 " : "") + L(`${ratings.join("+")}-rated ${owned ? (market ? "club stock · marktprijs" : "club stock") : ratings.some(rating => (state.targets[rating] || {}).max) ? "rond je doel" : "goedkoopste"}`, `${ratings.join("+")}-rated ${owned ? (market ? "club stock · market price" : "club stock") : ratings.some(rating => (state.targets[rating] || {}).max) ? "around your target" : "cheapest"}`),
       createdAt: Date.now(),
       profit: null,
       windows: [],
@@ -7455,7 +7474,7 @@ function priceWatchMain(SCRIPT_VERSION) {
     const state = getFodder();
     const players = list.fodderRatings.flatMap(rating => {
       const target = (state.targets[rating] || {}).max || null;
-      return picksFor(rating, list.clubStock ? clubOwnedIds() : null).map(item => fodderCyclePlayer(item, rating, target));
+      return picksFor(rating, list.clubStock ? clubOwnedIds() : null, !!list.clubMarket).map(item => cyclePlayerFor(item, rating, target, !!list.clubMarket));
     });
     if (!players.length) return null;
     const before = new Set((list.players || []).map(player => player.definitionId));
@@ -8271,6 +8290,17 @@ function priceWatchMain(SCRIPT_VERSION) {
     clubStockLabel.title = L("Club stock: alleen gewone kaarten die je nog NIET hebt (club, transferlijst, unassigned). Na kopen stuur je ze naar je club. Bij start leest het script je club (geen markt-zoekopdrachten).",
       "Club stock: only regular cards you do NOT have yet (club, transfer list, unassigned). After buying you send them to your club. On start the script reads your club (no market searches).");
     clubStockLabel.append(clubStockBox, el("span", "pt-muted", L("🏠 Club stock", "🏠 Club stock")));
+    const clubMarketLabel = el("label", "pt-goal");
+    const clubMarketBox = el("input");
+    clubMarketBox.type = "checkbox";
+    clubMarketBox.checked = !!getFodder().clubMarket;
+    clubMarketBox.addEventListener("change", () => { getFodder().clubMarket = clubMarketBox.checked; saveFodder(); });
+    clubMarketLabel.title = L("Alleen bij club stock: max BIN = de huidige marktprijs van elke speler zelf (niet eronder). Alleen spelers tot 10% boven de goedkoopste van die rating; je doelen worden dan niet gebruikt.",
+      "Club stock only: max BIN = each player's own current market price (no undercut). Only players up to 10% above the cheapest of that rating; your targets are not used then.");
+    clubMarketLabel.append(clubMarketBox, el("span", "pt-muted", L("💲 Marktprijs", "💲 Market price")));
+    const syncClubMarket = () => { clubMarketLabel.style.display = clubStockBox.checked ? "" : "none"; };
+    clubStockBox.addEventListener("change", syncClubMarket);
+    syncClubMarket();
 
     const refresh = el("button", "pt-watch-refresh", L("↻ Prijzen", "↻ Prices"));
     const inventory = el("button", "pt-watch-refresh", L("📦 Voorraad bijwerken", "📦 Update stock"));
@@ -8291,7 +8321,7 @@ function priceWatchMain(SCRIPT_VERSION) {
     const cycleAll = el("button", "pt-watch-refresh pt-cycle-btn", L("🔄 Aangevinkte cyclen", "🔄 Ticked cycles"));
     cycleAll.type = "button";
     cycleAll.addEventListener("click", () => startFodderCycle(cycleSelection()));
-    controls.append(range, modeLabel, clubStockLabel, cycleAll, refresh, inventory, futbin);
+    controls.append(range, modeLabel, clubStockLabel, clubMarketLabel, cycleAll, refresh, inventory, futbin);
 
     // Ticked ratings; until you tick something yourself: every rating with a target.
     function cycleSelection() {
@@ -15796,6 +15826,11 @@ function priceWatchMain(SCRIPT_VERSION) {
   }, true);
   // Capture phase on window: runs before EA's own handlers, and a key you assigned here is not passed on
   // (so FUT Genie, if it has the same key, does not click a second time).
+  // + / − buttons of a price (EA's steppers) may repeat while the key is held: max ~12 steps a second.
+  const HOTKEY_REPEAT_MS = 80;
+  let hotkeyRepeatAt = 0;
+  const hotkeyRepeats = binding => /^[+−–-]$/.test(String(binding.label || "").trim()) ||
+    /increment|decrement|spinner/i.test(`${binding.label || ""} ${(binding.classes || []).join(" ")}`);
   window.addEventListener("keydown", event => {
     if (["Shift", "Control", "Alt", "Meta"].includes(event.key)) return;
     if (hotkeyCapture) {
@@ -15814,7 +15849,10 @@ function priceWatchMain(SCRIPT_VERSION) {
       showToast(`"${capture.name || capture.label}" = ${hotkeyShow(combo)}${genie() ? L(" · deze toets gaat nu voor op andere extensies", " · this key now takes priority over other extensions") : ""}`, true);
       return;
     }
-    if (event.repeat || event.metaKey) return; // held key: never a second click
+    if (event.metaKey) return;
+    // Held key: never a second click, except on EA's + / − price buttons (hold to keep raising the price).
+    if (event.repeat && !getHotkeys().some(item => item.combo === hotkeyCombo(event) && hotkeyRepeats(item))) return;
+    if (event.repeat && Date.now() - hotkeyRepeatAt < HOTKEY_REPEAT_MS) { event.preventDefault(); event.stopPropagation(); return; }
     const focus = document.activeElement;
     // In a price field (EA's numbers) only the keys you type a price with stay in the field; a letter or
     // Enter is a hotkey (the field is left first, so EA keeps the price you typed). Other text fields:
@@ -15831,7 +15869,8 @@ function priceWatchMain(SCRIPT_VERSION) {
     event.preventDefault();
     event.stopPropagation();
     if (priceField && focus) focus.blur();
-    if (!button) return void showToast(L(`${hotkeyShow(combo)}: "${binding.name || binding.label}" staat niet op dit scherm`, `${hotkeyShow(combo)}: "${binding.name || binding.label}" is not on this screen`), false);
+    if (!button) return void (event.repeat || showToast(L(`${hotkeyShow(combo)}: "${binding.name || binding.label}" staat niet op dit scherm`, `${hotkeyShow(combo)}: "${binding.name || binding.label}" is not on this screen`), false));
+    if (event.repeat) hotkeyRepeatAt = Date.now();
     hotkeyPress(button);
   }, true);
 

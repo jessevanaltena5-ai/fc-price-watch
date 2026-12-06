@@ -2,7 +2,7 @@
 // @name         FC Price Watch
 // @namespace    local.fc.price-watch
 // @author       Altenarista
-// @version      3.7.4
+// @version      3.7.5
 // @description  FC Price Watch met FUT.GG-PC-prijzen, PC-instapdoel, duidelijke zoekwaarschuwingen, handmatige live EA-BIN-scan met conservatieve limieten, stock-lijsten en QR-overdracht naar je telefoon.
 // @match        https://www.ea.com/*ultimate-team/web-app*
 // @match        https://www.easports.com/*ultimate-team/web-app*
@@ -7883,7 +7883,7 @@ function priceWatchMain(SCRIPT_VERSION) {
     const points = sbcPointCosts();
     const middle = [84, 85, 86, 87, 88].map(rating => points.per1k[rating]).filter(v => v > 0);
     const bestPer1k = middle.length >= 3 ? fbMedian(middle) : points.best ? points.per1k[points.best] : 0;
-    const marketFall = marketFalling(getFlip().platform); // same rule as the "falling hard" push: no BUY now
+    const marketFall = buyFall(getFlip().platform); // same rule as the "falling hard" push: no BUY now
     return fodderRatings().map(rating => {
       const trade = fodderTrade(rating, level);
       if (!trade) return null;
@@ -10545,6 +10545,17 @@ function priceWatchMain(SCRIPT_VERSION) {
   // Shared via the gist ("ma"), so every pc and the phone say the same.
   const MARKET_FALL_6H = -0.03;
   const MARKET_FALL_HOLD_MS = 6 * 3600000;
+  // 🌙 "Ignore falling hard" (Flip toggle, 3.7.5): the night after a dear evening drops 3%+ in 6 h while the
+  // market is level with yesterday; then the user wants normal 🟢/🟡. Ends by itself after 12 h. The push
+  // and the crash rule stay as they are.
+  const IGNORE_FALL_MS = 12 * 3600000;
+  function ignoreFall() {
+    try { return Number(localStorage.getItem("pt_ignore_fall_v1") || 0) > Date.now(); } catch (_) { return false; }
+  }
+  function setIgnoreFall(on) {
+    try { if (on) localStorage.setItem("pt_ignore_fall_v1", String(Date.now() + IGNORE_FALL_MS)); else localStorage.removeItem("pt_ignore_fall_v1"); } catch (_) { /* memory only */ }
+  }
+  function buyFall(platform, now) { return ignoreFall() ? null : marketFalling(platform, now); }
   const MARKET_FALL_KEY = "pt_market_fall_v1"; // { pc|ps: { at, s6 } } last reading at or under −3%
   function marketFallStore() {
     try { return JSON.parse(localStorage.getItem(MARKET_FALL_KEY) || "{}") || {}; } catch (_) { return {}; }
@@ -11041,7 +11052,7 @@ function priceWatchMain(SCRIPT_VERSION) {
     }
     // Review (night trading): a normal night is lower than the evening before, so compare with the same hours
     // yesterday (s24); a sharp drop within 6 h counts on its own: the same rule as the "falling hard" push.
-    const fall = marketFalling(platform);
+    const fall = buyFall(platform);
     if ((mk.s24 != null && mk.s24 <= -0.02) || fall) {
       const yday = !fall && mk.s24 != null && mk.s24 <= -0.02;
       warnings.push(ft(yday ? "w_marketFallingYday" : "w_marketFalling", { pct: flipPct((yday ? mk.s24 : fall.worst) * 100, 1) }));
@@ -11475,7 +11486,7 @@ function priceWatchMain(SCRIPT_VERSION) {
     if (fb.trend != null && fb.trend < -0.03) return null;
     if (futbinYoung(fb) || (fb.h72 && fb.h72.state === "downLong")) return null;
     const mk = marketStats(platform);
-    if (!mk || mk.s24 == null || mk.s24 <= -0.02 || marketCrash(platform) || marketFalling(platform, now)) return null;
+    if (!mk || mk.s24 == null || mk.s24 <= -0.02 || marketCrash(platform) || buyFall(platform, now)) return null;
     const bounce = onceNow(`bounce|${futbinPlatform(platform)}`, () => indexBouncedYesterday(platform, now));
     if (bounce == null || bounce < 0.015) return null;
     const entry = onceNow("dayPrices", dayPriceStore)[`${card.id}|${futbinPlatform(platform)}`];
@@ -12080,6 +12091,13 @@ function priceWatchMain(SCRIPT_VERSION) {
     onlyDeals.type = "checkbox";
     const dealsText = el("span", "pt-muted");
     dealsBox.append(onlyDeals, dealsText);
+    const fallBox = el("label", "pt-fx-toggle");
+    const fallCheck = el("input");
+    fallCheck.type = "checkbox";
+    fallBox.append(fallCheck, el("span", "pt-muted", L("🌙 Negeer zakt hard", "🌙 Ignore falling hard")));
+    fallBox.title = L("Zet de regel 'markt zakt hard → niets kopen' uit, bv. bij de gewone nachtdip na een dure avond. Gaat na 12 uur vanzelf uit. Crash blijft wel gelden.",
+      "Turns off the 'market falling hard → buy nothing' rule, e.g. for the normal night dip after a dear evening. Switches off by itself after 12 hours. A crash still counts.");
+    fallCheck.addEventListener("change", () => { setIgnoreFall(fallCheck.checked); showToast(fallCheck.checked ? L("🌙 Zakt-hard genegeerd (12 uur)", "🌙 Falling hard ignored (12 hours)") : L("📉 Zakt-hard weer aan", "📉 Falling hard back on")); render(); });
     const refresh = button("↻");
     const alertButton = button("", "pt-flip-alert");
     alertButton.addEventListener("click", () => {
@@ -12182,7 +12200,7 @@ function priceWatchMain(SCRIPT_VERSION) {
     row1.append(el("span", "pt-fx-title", "Flip"), sourceSeg.box, platformSeg.box, filterInput, futbinButton, runButton, bidButton, lookButton);
     const row2 = el("div", "pt-fx-row pt-fx-row2");
     status.className = "pt-watch-status pt-fx-status";
-    row2.append(sortSeg.box, dealsBox, selectMenu, recheckButton, watchButton, leaksButton, el("span", "pt-fx-spacer"), refresh, alertButton, settingsButton, helpButton, langButton);
+    row2.append(sortSeg.box, dealsBox, fallBox, selectMenu, recheckButton, watchButton, leaksButton, el("span", "pt-fx-spacer"), refresh, alertButton, settingsButton, helpButton, langButton);
     // Phone: one compact first row (title, source, platform, search); the action buttons slide in row 2.
     // The FUTBIN chip gets its own full-width line there (at the end of the sliding row it fell off the screen).
     const rowFb = el("div", "pt-fx-row pt-fx-rowfb");
@@ -12804,6 +12822,8 @@ function priceWatchMain(SCRIPT_VERSION) {
       sortSeg.buttons.forEach(item => item.classList.toggle("pt-fx-on", item.dataset.value === sortSelect.value));
       sortSeg.box.style.display = sortSelect.style.display;
       dealsBox.classList.toggle("pt-fx-on", !!state.onlyDeals);
+      fallCheck.checked = ignoreFall();
+      fallBox.classList.toggle("pt-fx-on", fallCheck.checked);
       alertButton.style.display = momentum ? "none" : ""; // the alert stays on the fodder.gg list
       alertButton.textContent = state.alert ? "🔔" : "🔕";
       alertButton.classList.toggle("pt-fx-live", !!state.alert);
@@ -12903,7 +12923,8 @@ function priceWatchMain(SCRIPT_VERSION) {
         ? (set ? ft("mStatus", { platform: state.platform === "pc" ? "PC" : "Console", n: shown.length, buy: count("buy"), near: count("near"), risk: count("risk"), unk: count("unk"), time: formatTime(set.at) }) : "")
         : (data ? ft("statusData", { platform: state.platform === "pc" ? "PC" : "Console", n: shown.length, buy: count("buy"), near: count("near"), risk: count("risk"), time: formatTime(data.fetchedAt) }) : "");
       const crashNow = marketCrash(state.platform);
-      const fallNow = marketFalling(state.platform);
+      const fallNow = buyFall(state.platform);
+      const fallIgnored = ignoreFall() && marketFalling(state.platform);
       const turnNow = marketTurn(state.platform).level;
       let verdict;
       let tone;
@@ -12923,7 +12944,7 @@ function priceWatchMain(SCRIPT_VERSION) {
         tone = "bad";
       }
       else if (count("buy")) {
-        verdict = L(`🟢 ${count("buy")} om te kopen`, `🟢 ${count("buy")} to buy`) + (turnNow === "confirmed" ? L(" · 📈 de markt draait", " · 📈 the market is turning") : "");
+        verdict = L(`🟢 ${count("buy")} om te kopen`, `🟢 ${count("buy")} to buy`) + (fallIgnored ? L(" · 🌙 markt-alarm genegeerd", " · 🌙 market alarm ignored") : "") + (turnNow === "confirmed" ? L(" · 📈 de markt draait", " · 📈 the market is turning") : "");
         tone = "good";
       } else if (turnNow === "confirmed") { verdict = L("📈 Markt draait — kijk weer naar kopen", "📈 Market is turning — look at buying again"); tone = "good"; }
       else if (turnNow === "possible") { verdict = L("🔄 Markt draait misschien — nog even afwachten", "🔄 Market may be turning — wait a little longer"); tone = "maybe"; }

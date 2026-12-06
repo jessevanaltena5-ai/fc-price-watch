@@ -2,7 +2,7 @@
 // @name         FC Price Watch
 // @namespace    local.fc.price-watch
 // @author       Altenarista
-// @version      3.7.3
+// @version      3.7.4
 // @description  FC Price Watch met FUT.GG-PC-prijzen, PC-instapdoel, duidelijke zoekwaarschuwingen, handmatige live EA-BIN-scan met conservatieve limieten, stock-lijsten en QR-overdracht naar je telefoon.
 // @match        https://www.ea.com/*ultimate-team/web-app*
 // @match        https://www.easports.com/*ultimate-team/web-app*
@@ -7905,6 +7905,8 @@ function priceWatchMain(SCRIPT_VERSION) {
   function fgWhy(item) {
     const pct = value => `${value > 0 ? "+" : ""}${(value * 100).toFixed(1)}%`;
     const lines = [];
+    if (item.trade && item.trade.grind) lines.push(L(`✎ Verkoop = jouw eigen prijs ${priceFormat.format(item.trade.list)} (wachten tot iemand hem koopt; geen zekerheid)`,
+      `✎ Sell = your own price ${priceFormat.format(item.trade.list)} (wait until someone buys; not certain)`));
     if (item.marketFall) lines.push(L(`Zou KOPEN zijn, maar de hele markt zakt hard (${pct(item.marketFall.worst)} in 6u): wacht tot hij draait`,
       `Would be BUY, but the whole market is falling hard (${pct(item.marketFall.worst)} in 6h): wait until it turns`));
     if (item.dip && (item.dip.kind === "fb" || item.dip.kind === "fbday")) {
@@ -8047,21 +8049,42 @@ function priceWatchMain(SCRIPT_VERSION) {
     const bt = dip && dip.ref && dip.ref.series ? fbFodderBacktest(dip.ref, FB_BOUNCE) : null;
     const realistic = bt && bt.n >= 5;
     const rise = realistic ? Math.min(markup, Math.max(0, bt.rise)) : markup;
-    const list = roundUpToStep(buy * (1 + rise));
+    // ✎ Grind: your own list price for this rating (a trader tip such as "84 buy 650-700, list 850-950").
+    const own = Number((getFodder().grindSell || {})[rating]) || 0;
+    const list = own > 0 ? own : roundUpToStep(buy * (1 + rise));
     const stretch = roundUpToStep(buy * (1 + markup));
-    return { now, buy, list, stretch, realistic, threshold, net: Math.floor(list * (1 - EA_TAX)) - buy, source: live ? "futgg" : "futbin", waitForDip: dipCap > 0 };
+    return { now, buy, list, stretch, realistic, threshold, net: Math.floor(list * (1 - EA_TAX)) - buy, source: live ? "futgg" : "futbin", waitForDip: dipCap > 0, grind: own > 0 };
   }
   function drawFodderTrade(box, level) {
     const ratings = fodderRatings().map(rating => ({ rating, trade: fodderTrade(rating, level) })).filter(item => item.trade);
     if (!ratings.length) return;
     const table = el("table", "pt-fgi-trade");
     const head = el("tr");
-    ["Rating", L("Nu goedkoopst", "Cheapest now"), L("Koop ≤", "Buy ≤"), L("Verkoop voor", "List at"), L("Winst na 5%", "Profit after 5%")].forEach(text => head.appendChild(el("th", "", text)));
+    ["Rating", L("Nu goedkoopst", "Cheapest now"), L("Koop ≤", "Buy ≤"), L("Verkoop voor ✎", "List at ✎"), L("Winst na 5%", "Profit after 5%")].forEach(text => head.appendChild(el("th", "", text)));
     table.appendChild(head);
     ratings.forEach(({ rating, trade }) => {
       const tr = el("tr");
       tr.append(el("td", "", String(rating)), el("td", "", priceFormat.format(trade.now) + (trade.source === "futbin" ? "*" : "")),
-        el("td", "pt-fgi-buy", priceFormat.format(trade.buy)), el("td", "", priceFormat.format(trade.list)),
+        el("td", "pt-fgi-buy", priceFormat.format(trade.buy)), (() => {
+          // Your own list price (empty = the script's). Saved on Enter / leaving the field.
+          const td = el("td", "pt-fgi-sell");
+          const input = el("input", "pt-target-input pt-fgi-sell-input");
+          input.inputMode = "numeric";
+          input.value = trade.grind ? String(trade.list) : "";
+          input.placeholder = priceFormat.format(trade.list);
+          input.title = L("Jouw eigen verkoopprijs voor deze rating (bijv. een tip: 84 → 900). Leeg = de prijs van het script.", "Your own list price for this rating (e.g. a tip: 84 → 900). Empty = the script's price.");
+          input.addEventListener("keydown", event => { if (event.key === "Enter") input.blur(); });
+          input.addEventListener("change", () => {
+            const state = getFodder();
+            state.grindSell = state.grindSell || {};
+            const price = parsePrice(input.value);
+            if (price > 0) state.grindSell[rating] = price;
+            else delete state.grindSell[rating];
+            saveFodder();
+          });
+          td.appendChild(input);
+          return td;
+        })(),
         el("td", trade.net > 0 ? "pt-fgi-plus" : "pt-fgi-minus", `${trade.net > 0 ? "+" : ""}${priceFormat.format(trade.net)} (${Math.round(trade.net / trade.buy * 100)}%)`));
       table.appendChild(tr);
     });
@@ -16450,6 +16473,7 @@ body.pt-grid-mode .ui-layout-right li.listFUTItem .auction .label { display: non
 
 /* ✋ One-hand mode: a thumb pad at the bottom right, above EA's tab bar */
 .pt-oh-pad { display: none; }
+.pt-fgi-sell-input { width: 76px; text-align: right; }
 .pt-run-bar.pt-one-hand {
   top: auto; left: auto; right: 6px; bottom: calc(env(safe-area-inset-bottom, 0px) + 112px);
   width: min(230px, 64vw); flex-direction: column; flex-wrap: nowrap; align-items: stretch; gap: 6px; padding: 8px;

@@ -2,7 +2,7 @@
 // @name         FC Price Watch
 // @namespace    local.fc.price-watch
 // @author       Altenarista
-// @version      3.7.0
+// @version      3.7.1
 // @description  FC Price Watch met FUT.GG-PC-prijzen, PC-instapdoel, duidelijke zoekwaarschuwingen, handmatige live EA-BIN-scan met conservatieve limieten, stock-lijsten en QR-overdracht naar je telefoon.
 // @match        https://www.ea.com/*ultimate-team/web-app*
 // @match        https://www.easports.com/*ultimate-team/web-app*
@@ -1409,7 +1409,7 @@ function priceWatchMain(SCRIPT_VERSION) {
     listPatch.pcVersion = data.v || "";
     if (data.fs && syncFlipSettings(data.fs)) {
       const flip = getFlip();
-      if (flip.source === "futgg") loadMomentum(false); else if (flip.token) loadFlipSheet(false);
+      if (flip.source === "futgg" || flip.source === "all") loadMomentum(false); if (flip.source !== "futgg" && flip.token) loadFlipSheet(false);
     }
     saveRelay({ pricesAt: data.t, ...listPatch });
   }
@@ -5481,6 +5481,38 @@ function priceWatchMain(SCRIPT_VERSION) {
       .then(lists => new Map(baseIds.map((id, i) => [id, lists[i]])));
   }
 
+  // Rarity of exact card ids (concept search on those ids only, max 90 per request). Needed for icons and
+  // other players with many versions: the 32-slot version search can miss a promo (a high version number,
+  // or more than one page of versions), and then the run searched "Special" without rarity = every icon.
+  const exactRarityCache = new Map(); // definitionId -> rarity
+  async function exactRarities(ids) {
+    const missing = [...new Set(ids)].filter(id => !exactRarityCache.has(id));
+    for (let i = 0; i < missing.length; i += 90) {
+      const chunk = missing.slice(i, i + 90);
+      const items = await new Promise(resolve => {
+        if (!services.Item || typeof services.Item.searchConceptItems !== "function") return resolve([]);
+        const criteria = baseCriteria();
+        criteria.defId = chunk;
+        criteria.count = CLUB_PAGE_SIZE;
+        criteria.offset = 0;
+        const owner = {};
+        const timer = window.setTimeout(() => resolve([]), 15000);
+        try {
+          services.Item.searchConceptItems(criteria).observe(owner, (observable, response) => {
+            observable.unobserve(owner);
+            window.clearTimeout(timer);
+            resolve(response.success && response.response ? response.response.items || [] : []);
+          });
+        } catch (error) {
+          window.clearTimeout(timer);
+          resolve([]);
+        }
+      });
+      items.forEach(item => { if (item && chunk.includes(item.definitionId) && item.rareflag != null) exactRarityCache.set(item.definitionId, item.rareflag); });
+    }
+    return new Map(ids.filter(id => exactRarityCache.has(id)).map(id => [id, exactRarityCache.get(id)]));
+  }
+
   // The version a tip means: its rating, and the Genie price closest to just above the tip price
   // (tips buy a bit under the market). Untradeable versions (no price) only if nothing else fits.
   function versionCost(version, tipCoins) {
@@ -9238,7 +9270,9 @@ function priceWatchMain(SCRIPT_VERSION) {
 
   // Player entries for a run/watch list; specials get their rarity from EA's concept data (versions).
   async function flipPlayers(rows) {
-    const special = rows.filter(row => row.card.id > 0xFFFFFF).map(row => row.card.id & 0xFFFFFF);
+    const exactIds = rows.filter(row => row.card.id > 0xFFFFFF).map(row => row.card.id);
+    const exact = exactIds.length ? await exactRarities(exactIds) : new Map();
+    const special = exactIds.filter(id => !exact.has(id)).map(id => id & 0xFFFFFF);
     const versions = special.length ? await cardVersionsMany(special) : new Map();
     return rows.map(({ card, calc }) => {
       const player = {
@@ -9251,7 +9285,8 @@ function priceWatchMain(SCRIPT_VERSION) {
       if (card.id > 0xFFFFFF) {
         const version = (versions.get(card.id & 0xFFFFFF) || []).find(item => item.definitionId === card.id);
         player.special = true;
-        player.rarity = version ? version.rarity : null;
+        player.rarity = exact.has(card.id) ? exact.get(card.id) : version ? version.rarity : null;
+        if (player.rarity == null) console.warn(`[Price Watch] Geen rarity gevonden voor ${card.name} ${card.rating} (${card.id}): de zoekopdracht toont dan alle specials van deze speler.`);
       }
       if (card.holo) player.holo = true;
       return player;
@@ -11998,7 +12033,7 @@ function priceWatchMain(SCRIPT_VERSION) {
       if (on) loadFlipSheet(false);
     });
     const sourceSelect = el("select", "pt-stock-select pt-mode-select pt-flip-select");
-    sourceSelect.append(new Option("", "fodder"), new Option("", "futgg"), new Option("", "meta"));
+    sourceSelect.append(new Option("", "fodder"), new Option("", "futgg"), new Option("", "meta"), new Option("", "all"));
     sourceSelect.addEventListener("change", () => {
       update(state => { state.source = sourceSelect.value; });
       ticked.clear();
@@ -12010,7 +12045,7 @@ function priceWatchMain(SCRIPT_VERSION) {
     futbinButton.addEventListener("click", () => {
       if (futbinState.busy) { futbinState.stop = true; return; }
       const state = getFlip();
-      const cards = state.source === "meta"
+      const cards = state.source === "meta" || state.source === "all"
         ? shown.filter(row => row.calc.status !== "skip").slice(0, FUTBIN_BATCH_MAX).map(row => row.card)
         : state.source === "futgg"
         // momentum: nothing has a buy price before FUTBIN, so take the biggest dips (as shown)
@@ -12070,7 +12105,7 @@ function priceWatchMain(SCRIPT_VERSION) {
       select.value = value;
       select.dispatchEvent(new Event("change"));
     };
-    const sourceSeg = seg(["fodder", "futgg", "meta"], value => pick(sourceSelect, value));
+    const sourceSeg = seg(["fodder", "futgg", "meta", "all"], value => pick(sourceSelect, value));
     const platformSeg = seg(["pc", "console"], value => pick(platform, value));
     const sortSeg = seg(["score", "signal"], value => pick(sortSelect, value));
     const filterInput = el("input", "pt-fx-filter");
@@ -12210,6 +12245,7 @@ function priceWatchMain(SCRIPT_VERSION) {
       sourceSeg.buttons[0].textContent = "fodder.gg";
       sourceSeg.buttons[1].textContent = ft("srcFutggShort");
       sourceSeg.buttons[2].textContent = "Meta";
+      sourceSeg.buttons[3].textContent = L("Alles", "All");
       sourceSeg.box.title = ft("srcTitle");
       platformSeg.buttons[0].textContent = "PC";
       platformSeg.buttons[1].textContent = "Console";
@@ -12346,7 +12382,8 @@ function priceWatchMain(SCRIPT_VERSION) {
       state.minSales = Number.isFinite(value) && value > 0 ? value : 0;
     }));
     onlyDeals.addEventListener("change", () => update(state => { state.onlyDeals = onlyDeals.checked; }));
-    refresh.addEventListener("click", () => (getFlip().source === "meta" ? loadMeta(true) : getFlip().source === "futgg" ? loadMomentum(true) : loadFlipSheet(true)));
+    refresh.addEventListener("click", () => (getFlip().source === "all" ? (loadMeta(true), loadMomentum(true), getFlip().token && loadFlipSheet(true))
+      : getFlip().source === "meta" ? loadMeta(true) : getFlip().source === "futgg" ? loadMomentum(true) : loadFlipSheet(true)));
 
     // Only cards with a buy price (a momentum card without FUTBIN check has none) go into a run/list.
     const selectedRows = () => shown.filter(row => isTicked(row) && row.calc.buy > 0);
@@ -12366,7 +12403,7 @@ function priceWatchMain(SCRIPT_VERSION) {
         const list = {
           id,
           type: "players",
-          name: `${bids ? "🔨 Flip bids" : look ? "👀 Flip" : "Flip sheet"}${state.source === "futgg" ? " FUT.GG" : state.source === "meta" ? " Meta" : ""} ${state.platform === "pc" ? "PC" : "console"} ${formatTime(Date.now())}`,
+          name: `${bids ? "🔨 Flip bids" : look ? "👀 Flip" : "Flip sheet"}${state.source === "futgg" ? " FUT.GG" : state.source === "meta" ? " Meta" : state.source === "all" ? L(" Alles", " All") : ""} ${state.platform === "pc" ? "PC" : "console"} ${formatTime(Date.now())}`,
           createdAt: Date.now(),
           profit: null,
           windows: [],
@@ -12699,9 +12736,10 @@ function priceWatchMain(SCRIPT_VERSION) {
       if (document.activeElement !== minSales.input) minSales.input.value = String(state.minSales || 0);
       onlyDeals.checked = !!state.onlyDeals;
       autoCheck.checked = !!state.autoFutbin;
+      const all = state.source === "all"; // fodder.gg + FUT.GG momentum + Meta in one list
       const meta = state.source === "meta";
-      const momentum = state.source === "futgg" || meta; // meta rows work like momentum rows
-      sourceSelect.value = meta ? "meta" : momentum ? "futgg" : "fodder";
+      const momentum = state.source === "futgg" || meta || all; // meta rows work like momentum rows
+      sourceSelect.value = all ? "all" : meta ? "meta" : momentum ? "futgg" : "fodder";
       sortSelect.value = state.sort === "signal" ? "signal" : "score";
       sortSelect.style.display = state.platform === "pc" || momentum ? "" : "none";
       sourceSeg.buttons.forEach(item => item.classList.toggle("pt-fx-on", item.dataset.value === sourceSelect.value));
@@ -12722,7 +12760,18 @@ function priceWatchMain(SCRIPT_VERSION) {
 
       const data = flipData && flipData.token === state.token ? flipData : null;
       const deal = row => !state.onlyDeals || row.calc.status === "buy" || row.calc.status === "near";
-      if (meta) {
+      if (all) {
+        // Every source ranked its own way, one row per card (the best-scored one), then one order by score.
+        const byId = new Map();
+        const scoreOf = row => (row.opp ? row.opp.score : -1);
+        [rankFlipOpportunities(flipRows(data, state), state.platform), rankMomentum(momentumRows(state), false), rankMomentum(metaRows(state), false)]
+          .forEach(rows => rows.filter(deal).forEach(row => {
+            const known = byId.get(row.card.id);
+            if (!known || scoreOf(row) > scoreOf(known)) byId.set(row.card.id, row);
+          }));
+        shown = [...byId.values()].sort((a, b) => (state.sort === "signal" ? FLIP_ORDER[a.calc.status] - FLIP_ORDER[b.calc.status] : 0)
+          || scoreOf(b) - scoreOf(a) || FLIP_ORDER[a.calc.status] - FLIP_ORDER[b.calc.status] || b.calc.pct - a.calc.pct);
+      } else if (meta) {
         shown = rankMomentum(metaRows(state).filter(deal), state.sort === "signal");
       } else if (momentum) {
         shown = rankMomentum(momentumRows(state).filter(deal), state.sort === "signal"); // score from FUTBIN 72 h
@@ -12731,7 +12780,7 @@ function priceWatchMain(SCRIPT_VERSION) {
         shown = rankFlipOpportunities(flipRows(data, state).filter(deal), state.platform);
         if (state.sort === "signal" || state.platform !== "pc") shown.sort((a, b) => FLIP_ORDER[a.calc.status] - FLIP_ORDER[b.calc.status] || b.calc.pct - a.calc.pct);
       }
-      signalLogTouch(meta ? "meta" : momentum ? "futgg" : "fodder", shown.map(row => ({ k: `${row.card.id}|${state.platform}`, n: row.card.name, price: row.card.now,
+      if (!all) signalLogTouch(meta ? "meta" : momentum ? "futgg" : "fodder", shown.map(row => ({ k: `${row.card.id}|${state.platform}`, n: row.card.name, price: row.card.now,
         green: row.calc.status === "buy" || row.calc.leakFrom === "buy", buy: row.calc.buy, sell: row.calc.sell })));
       const listSize = shown.length;
       // "Done" = FUTBIN was asked: a usable check, a check with too few sales (calc.futbin stays empty, but it
@@ -12782,11 +12831,15 @@ function priceWatchMain(SCRIPT_VERSION) {
           : ft(pcDevice() ? "histBuilding" : "histNone");
       // Simple status (user: "braindead"): one sentence with what to do, one short line, the rest behind ⓘ.
       const metaSet = meta ? getMeta() : null;
-      const set = meta ? (metaSet.cards ? metaSet : null) : momentum ? momentumData && momentumData[state.platform] : null;
+      const set = all ? (momentumData && momentumData[state.platform]) || (getMeta().cards ? getMeta() : null) || (data ? { at: data.fetchedAt } : null)
+        : meta ? (metaSet.cards ? metaSet : null) : momentum ? momentumData && momentumData[state.platform] : null;
       const haveData = momentum ? !!set : !!data;
-      const loadingNow = meta ? !!metaLoading : momentum ? momentumLoading : flipLoading;
-      const errorNow = meta ? metaError : momentum ? momentumError : flipError;
-      const mainText = meta
+      const loadingNow = all ? !!(metaLoading || momentumLoading || flipLoading) : meta ? !!metaLoading : momentum ? momentumLoading : flipLoading;
+      const errorNow = all ? (shown.length ? "" : momentumError || metaError || flipError) : meta ? metaError : momentum ? momentumError : flipError;
+      const mainText = all
+        ? L(`${state.platform === "pc" ? "PC" : "Console"} · Alles (fodder.gg + FUT.GG + Meta) · ${shown.length} kaarten · ${count("buy")} 🟢 · ${count("near")} 🟡`,
+          `${state.platform === "pc" ? "PC" : "Console"} · All (fodder.gg + FUT.GG + Meta) · ${shown.length} cards · ${count("buy")} 🟢 · ${count("near")} 🟡`)
+        : meta
         ? (set ? L(`${state.platform === "pc" ? "PC" : "Console"} · Meta (FUTBIN populair, FB ≥ ${META_MIN_FB}, ${META_MIN_SALES}+ verkopen/dag) · ${shown.length} kaarten · lijst ${formatTime(set.at)}`,
           `${state.platform === "pc" ? "PC" : "Console"} · Meta (FUTBIN popular, FB ≥ ${META_MIN_FB}, ${META_MIN_SALES}+ sales/day) · ${shown.length} cards · list ${formatTime(set.at)}`) : "")
         : momentum
@@ -12991,6 +13044,14 @@ function priceWatchMain(SCRIPT_VERSION) {
 
     // Refresh when the tab opens and every 10 minutes while it is visible.
     flipOnShow = () => {
+      if (getFlip().source === "all") {
+        // All three lists; their auto FUTBIN rounds queue up behind each other.
+        const runs = [["fodder", () => (getFlip().token ? loadFlipSheet(false) : false)], ["futgg", () => loadMomentum(false)], ["meta", () => loadMeta(false)]];
+        runs.forEach(([source, load]) => Promise.resolve(load())
+          .then(fetched => { if (!fetched) return futbinAutoTop(source); })
+          .catch(error => console.warn(L("Price Watch: FUTBIN auto-check mislukt.", "Price Watch: FUTBIN auto-check failed."), error)));
+        return;
+      }
       const source = ["futgg", "meta"].includes(getFlip().source) ? getFlip().source : "fodder";
       Promise.resolve(source === "meta" ? loadMeta(false) : source === "futgg" ? loadMomentum(false) : loadFlipSheet(false))
         .then(fetched => { if (!fetched) return futbinAutoTop(source); }) // a fetch starts its own round
@@ -13001,8 +13062,8 @@ function priceWatchMain(SCRIPT_VERSION) {
         const visible = document.querySelector(".pt-flip-card");
         // With 🔔 on it keeps refreshing (every 10 min) while the web app is open, on any screen.
         if ((visible && visible.offsetParent) || getFlip().alert) loadFlipSheet(false);
-        if (visible && visible.offsetParent && getFlip().source === "futgg") loadMomentum(false); // every 15 min
-        if (visible && visible.offsetParent && getFlip().source === "meta") loadMeta(false); // every hour
+        if (visible && visible.offsetParent && ["futgg", "all"].includes(getFlip().source)) loadMomentum(false); // every 15 min
+        if (visible && visible.offsetParent && ["meta", "all"].includes(getFlip().source)) loadMeta(false); // every hour
       }, 60 * 1000);
     }
     return render;
@@ -13072,8 +13133,8 @@ function priceWatchMain(SCRIPT_VERSION) {
       const flip = getFlip();
       if (flip.platform !== startPlatform) {
         refreshFutggPrices(true);
-        if (flip.source === "futgg") loadMomentum(false);
-        if (flip.source === "meta") loadMeta(false);
+        if (flip.source === "futgg" || flip.source === "all") loadMomentum(false);
+        if (flip.source === "meta" || flip.source === "all") loadMeta(false);
       }
       if (flip.lang !== startLang && !rebuildPriceWatch()) showToast(L("Taal: Nederlands. Alle tabs wisselen mee als je Price Watch opnieuw opent.", "Language: English. All tabs switch too when you reopen Price Watch."), true);
       listeners.forEach(listener => listener());

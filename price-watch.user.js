@@ -2,7 +2,7 @@
 // @name         FC Price Watch
 // @namespace    local.fc.price-watch
 // @author       Altenarista
-// @version      3.6.7
+// @version      3.7.0
 // @description  FC Price Watch met FUT.GG-PC-prijzen, PC-instapdoel, duidelijke zoekwaarschuwingen, handmatige live EA-BIN-scan met conservatieve limieten, stock-lijsten en QR-overdracht naar je telefoon.
 // @match        https://www.ea.com/*ultimate-team/web-app*
 // @match        https://www.easports.com/*ultimate-team/web-app*
@@ -6796,7 +6796,7 @@ function priceWatchMain(SCRIPT_VERSION) {
           next.disabled = true;
           const listId = run.listId;
           loadFodderCheapest(true); // FUT Genie (pc) in the background
-          Promise.race([Promise.all([loadFutggCheapest(true), refreshFutggPrices(true)]), new Promise(resolve => window.setTimeout(resolve, 8000))])
+          Promise.race([Promise.all([loadFutggCheapest(true), refreshFutggPrices(true), list.clubStock ? loadClubOwned(list.fodderRatings).catch(() => null) : null]), new Promise(resolve => window.setTimeout(resolve, list.clubStock ? 20000 : 8000))])
             .catch(() => null)
             .then(() => {
               cycleRefreshing = false;
@@ -6916,10 +6916,16 @@ function priceWatchMain(SCRIPT_VERSION) {
       again.type = "button";
       again.title = L("Zelfde zoekfilter opnieuw klaarzetten (na 5 op je watch list zetten en terug): dan zie je de veilingen die het eerst aflopen", "Set up the same search filter again (after putting 5 on your watch list and going back): then you see the auctions ending first");
       again.addEventListener("click", () => run && goToRule(run.listId, run.index));
-      runBar.append(info, market, sellBox, again, prev, next, flip, stop, el("span", "pt-search-count"));
+      // ✋ One-hand mode: a thumb pad at the bottom right (see oneHandTick).
+      const handToggle = el("button", "pt-run-btn pt-run-hand", "✋");
+      handToggle.type = "button";
+      handToggle.title = L("1-hand modus: grote knoppen rechtsonder voor je duim", "One-hand mode: big buttons bottom right for your thumb");
+      handToggle.addEventListener("click", () => setOneHand(true));
+      runBar.append(info, market, sellBox, again, prev, next, flip, handToggle, stop, el("span", "pt-search-count"), buildOneHandPad(next));
       updateSearchBadges();
       document.body.appendChild(runBar);
     }
+    runBar.classList.toggle("pt-one-hand", oneHandOn);
 
     const rule = rules[Math.min(run.index, rules.length - 1)];
     const info = runBar.querySelector(".pt-run-info");
@@ -7028,6 +7034,59 @@ function priceWatchMain(SCRIPT_VERSION) {
     nextButton.title = atEnd ? L("Terug naar de eerste en opnieuw beginnen", "Back to the first and start over") : L("Volgende klaarzetten (zoeken doe je zelf)", "Set up next (you search yourself)");
     runBar.querySelector(".pt-run-prev").disabled = runLoading || run.index <= 0;
   }
+
+  // --- ✋ One-hand mode: the run buttons under the right thumb ------------------------------------
+  // A big "Volgende ▶" at the bottom right, just above EA's own Search button (which stays free: you press
+  // Search and Buy Now yourself, on EA's own buttons). Above it a small row: ◀ ⏭ ✕ ✋.
+  const ONE_HAND_KEY = "pt_one_hand_v1";
+  let oneHandOn = (() => { try { return localStorage.getItem(ONE_HAND_KEY) === "1"; } catch (_) { return false; } })();
+  let oneHandPad = null;
+  let oneHandLockUntil = 0;
+  function setOneHand(on) {
+    oneHandOn = !!on;
+    try { localStorage.setItem(ONE_HAND_KEY, oneHandOn ? "1" : "0"); } catch (_) { /* this session only */ }
+    renderRunBar();
+    oneHandTick();
+  }
+  function buildOneHandPad(next) {
+    const pad = el("div", "pt-oh-pad");
+    const row = el("div", "pt-oh-row");
+    const prev = el("button", "pt-oh-btn pt-oh-small pt-oh-prev", "◀");
+    const skip = el("button", "pt-oh-btn pt-oh-small", "⏭");
+    const stop = el("button", "pt-oh-btn pt-oh-small", "✕");
+    const off = el("button", "pt-oh-btn pt-oh-small", "✋");
+    const main = el("button", "pt-oh-btn pt-oh-main", "");
+    [prev, skip, stop, off, main].forEach(button => { button.type = "button"; });
+    prev.title = L("Vorige klaarzetten", "Set up previous");
+    skip.title = L("Volgende klaarzetten", "Set up next");
+    stop.title = L("Ronde stoppen", "Stop round");
+    off.title = L("1-hand modus uit (gewone balk)", "One-hand mode off (normal bar)");
+    prev.addEventListener("click", () => runStep(() => goToRule(run.listId, run.index - 1)));
+    skip.addEventListener("click", () => next.click());
+    stop.addEventListener("click", stopRun);
+    off.addEventListener("click", () => setOneHand(false));
+    // A fast double tap counts once.
+    main.addEventListener("click", () => {
+      if (Date.now() < oneHandLockUntil) return;
+      oneHandLockUntil = Date.now() + 700;
+      next.click();
+      window.setTimeout(oneHandTick, 150);
+    });
+    row.append(prev, skip, stop, off);
+    pad.append(row, main);
+    oneHandPad = pad;
+    return pad;
+  }
+  function oneHandTick() {
+    if (!oneHandOn || !runBar || !oneHandPad || !run) return;
+    const main = oneHandPad.querySelector(".pt-oh-main");
+    const next = runBar.querySelector(".pt-run-next");
+    const text = runLoading ? "…" : next ? next.textContent : L("Volgende ▶", "Next ▶");
+    if (main.textContent !== text) main.textContent = text;
+    main.disabled = runLoading || (!!next && next.disabled);
+    oneHandPad.querySelector(".pt-oh-prev").disabled = runLoading || run.index <= 0;
+  }
+  window.setInterval(oneHandTick, 300);
 
   // Keep the countdown current; during an open window, refresh snipe prices every minute.
   window.setInterval(() => {
@@ -7264,15 +7323,72 @@ function priceWatchMain(SCRIPT_VERSION) {
     });
   }
 
+  // --- 🏠 Club stock: which regular cards of these ratings you already have ------------------------
+  // Read like the Club screen (one club search per rating) plus transfer list / unassigned / won targets.
+  // Kept as definitionIds; a special of a player doesn't count, only that exact (base) card.
+  const CLUB_OWNED_KEY = "pt_club_owned_v1"; // { at, ratings: [..], ids: [definitionId] }
+  let clubOwnedBusy = null;
+  function clubOwnedIds() {
+    const saved = readJson(CLUB_OWNED_KEY, null);
+    return new Set(saved && Array.isArray(saved.ids) ? saved.ids : []);
+  }
+  function loadClubOwned(ratings) {
+    if (clubOwnedBusy) return clubOwnedBusy;
+    clubOwnedBusy = (async () => {
+      const ids = new Set();
+      const outside = await itemsOutsideClub();
+      outside.forEach(item => { if (item && item.definitionId) ids.add(item.definitionId); });
+      for (let i = 0; i < ratings.length; i++) {
+        await new Promise(resolve => window.setTimeout(resolve, CLUB_SEARCH_DELAY_MS));
+        const rating = ratings[i];
+        const items = await clubItems(criteria => { criteria.ovrMin = rating; criteria.ovrMax = rating; });
+        items.forEach(item => { if (item && item.definitionId) ids.add(item.definitionId); });
+      }
+      writeJson(CLUB_OWNED_KEY, { at: Date.now(), ratings, ids: [...ids] });
+      return ids;
+    })().finally(() => { clubOwnedBusy = null; });
+    return clubOwnedBusy;
+  }
+  // Club stock picks: regular cards only, none you already have.
+  function clubStockPicks(rating, owned) {
+    return cyclePicks(rating).filter(item => !item.special && item.entry.id <= 0xFFFFFF && !owned.has(item.entry.id));
+  }
+  function picksFor(rating, owned) {
+    return owned ? clubStockPicks(rating, owned) : cyclePicks(rating);
+  }
+
   // Start a run over the cheapest players of one or more ratings (lowest rating first, cheapest first
   // within a rating): player search + level + your target for that rating as max.
   function startFodderCycle(ratings) {
     const state = getFodder();
-    ratings = [].concat(ratings).filter(rating => cyclePicks(rating).length).sort((a, b) => a - b);
+    if (state.clubStock) {
+      ratings = [].concat(ratings).filter(rating => cyclePicks(rating).length).sort((a, b) => a - b);
+      if (!ratings.length) return false;
+      showToast(L("🏠 Club lezen…", "🏠 Reading club…"), true);
+      loadClubOwned(ratings).then(owned => {
+        const before = ratings.reduce((sum, rating) => sum + cyclePicks(rating).length, 0);
+        if (!buildFodderCycle(ratings, owned)) {
+          showToast(L("🏠 Je hebt al deze spelers al in je club 👍", "🏠 You already have all these players 👍"), true);
+          return;
+        }
+        const left = ratings.reduce((sum, rating) => sum + clubStockPicks(rating, owned).length, 0);
+        showToast(L(`🏠 Club stock: ${left} spelers die je nog niet hebt (${before - left} overgeslagen)`, `🏠 Club stock: ${left} players you don't have yet (${before - left} skipped)`), true);
+      }).catch(error => {
+        console.warn("Price Watch:", error);
+        showToast(L("🏠 Club lezen mislukt, probeer het zo opnieuw.", "🏠 Reading club failed, try again shortly."), false);
+      });
+      return true;
+    }
+    return buildFodderCycle(ratings, null);
+  }
+
+  function buildFodderCycle(ratings, owned) {
+    const state = getFodder();
+    ratings = [].concat(ratings).filter(rating => picksFor(rating, owned).length).sort((a, b) => a - b);
     if (!ratings.length) return false;
     const players = ratings.flatMap(rating => {
       const target = (state.targets[rating] || {}).max || null;
-      return cyclePicks(rating).map(item => fodderCyclePlayer(item, rating, target));
+      return picksFor(rating, owned).map(item => fodderCyclePlayer(item, rating, target));
     });
     const id = `fodder-r${ratings.join("-")}`;
     const stock = getStock();
@@ -7285,8 +7401,9 @@ function priceWatchMain(SCRIPT_VERSION) {
       type: "players",
       fodderRating: ratings[0],
       fodderRatings: ratings,
-      mode: state.mode,
-      name: L(`${ratings.join("+")}-rated ${ratings.some(rating => (state.targets[rating] || {}).max) ? "rond je doel" : "goedkoopste"}`, `${ratings.join("+")}-rated ${ratings.some(rating => (state.targets[rating] || {}).max) ? "around your target" : "cheapest"}`),
+      mode: owned ? "bin" : state.mode,
+      clubStock: !!owned,
+      name: (owned ? "🏠 " : "") + L(`${ratings.join("+")}-rated ${owned ? "club stock" : ratings.some(rating => (state.targets[rating] || {}).max) ? "rond je doel" : "goedkoopste"}`, `${ratings.join("+")}-rated ${owned ? "club stock" : ratings.some(rating => (state.targets[rating] || {}).max) ? "around your target" : "cheapest"}`),
       createdAt: Date.now(),
       profit: null,
       windows: [],
@@ -7306,7 +7423,7 @@ function priceWatchMain(SCRIPT_VERSION) {
     const state = getFodder();
     const players = list.fodderRatings.flatMap(rating => {
       const target = (state.targets[rating] || {}).max || null;
-      return cyclePicks(rating).map(item => fodderCyclePlayer(item, rating, target));
+      return picksFor(rating, list.clubStock ? clubOwnedIds() : null).map(item => fodderCyclePlayer(item, rating, target));
     });
     if (!players.length) return null;
     const before = new Set((list.players || []).map(player => player.definitionId));
@@ -8113,6 +8230,16 @@ function priceWatchMain(SCRIPT_VERSION) {
     mode.addEventListener("change", () => { getFodder().mode = mode.value; saveFodder(); });
     modeLabel.append(el("span", "pt-muted", L("Zoeken op", "Search by")), mode);
 
+    // 🏠 Club stock: the cycle skips every regular card you already have (club, transfer list, unassigned).
+    const clubStockLabel = el("label", "pt-goal");
+    const clubStockBox = el("input");
+    clubStockBox.type = "checkbox";
+    clubStockBox.checked = !!getFodder().clubStock;
+    clubStockBox.addEventListener("change", () => { getFodder().clubStock = clubStockBox.checked; saveFodder(); });
+    clubStockLabel.title = L("Club stock: alleen gewone kaarten die je nog NIET hebt (club, transferlijst, unassigned). Na kopen stuur je ze naar je club. Bij start leest het script je club (geen markt-zoekopdrachten).",
+      "Club stock: only regular cards you do NOT have yet (club, transfer list, unassigned). After buying you send them to your club. On start the script reads your club (no market searches).");
+    clubStockLabel.append(clubStockBox, el("span", "pt-muted", L("🏠 Club stock", "🏠 Club stock")));
+
     const refresh = el("button", "pt-watch-refresh", L("↻ Prijzen", "↻ Prices"));
     const inventory = el("button", "pt-watch-refresh", L("📦 Voorraad bijwerken", "📦 Update stock"));
     const futbin = el("a", "pt-link-btn pt-futbin", "FUTBIN ↗");
@@ -8132,7 +8259,7 @@ function priceWatchMain(SCRIPT_VERSION) {
     const cycleAll = el("button", "pt-watch-refresh pt-cycle-btn", L("🔄 Aangevinkte cyclen", "🔄 Ticked cycles"));
     cycleAll.type = "button";
     cycleAll.addEventListener("click", () => startFodderCycle(cycleSelection()));
-    controls.append(range, modeLabel, cycleAll, refresh, inventory, futbin);
+    controls.append(range, modeLabel, clubStockLabel, cycleAll, refresh, inventory, futbin);
 
     // Ticked ratings; until you tick something yourself: every rating with a target.
     function cycleSelection() {
@@ -16216,6 +16343,26 @@ body.pt-grid-mode .ui-layout-right li.listFUTItem .auction .label { display: non
 @media (max-width: 700px) { .pt-run-bar { flex-wrap: wrap; } .pt-run-info { flex: 1 1 100%; } }
 /* At the top: below the safe area of the phone (notch), clear of EA's Search button at the bottom. */
 .pt-run-bar.pt-run-top { top: calc(env(safe-area-inset-top, 0px) + 8px); bottom: auto; }
+
+/* ✋ One-hand mode: a thumb pad at the bottom right, above EA's tab bar */
+.pt-oh-pad { display: none; }
+.pt-run-bar.pt-one-hand {
+  top: auto; left: auto; right: 6px; bottom: calc(env(safe-area-inset-bottom, 0px) + 112px);
+  width: min(230px, 64vw); flex-direction: column; flex-wrap: nowrap; align-items: stretch; gap: 6px; padding: 8px;
+}
+.pt-run-bar.pt-one-hand > :not(.pt-run-info):not(.pt-oh-pad) { display: none !important; }
+.pt-run-bar.pt-one-hand .pt-run-info { margin: 0; flex: 0 0 auto; }
+.pt-run-bar.pt-one-hand .pt-run-title { font-size: 13px; }
+.pt-run-bar.pt-one-hand .pt-run-title.pt-run-big { font-size: 14px; }
+.pt-run-bar.pt-one-hand .pt-run-sub { font-size: 11px; overflow: hidden; text-overflow: ellipsis; }
+.pt-run-bar.pt-one-hand .pt-run-sub ~ .pt-run-sub { display: none; }
+.pt-run-bar.pt-one-hand .pt-oh-pad { display: flex; flex-direction: column; gap: 8px; }
+.pt-oh-btn { cursor: pointer; border-radius: 10px; border: 1px solid #3a4a5e; background: #1c2735; color: #e8ecf2; font: inherit; font-weight: 700; touch-action: manipulation; -webkit-user-select: none; user-select: none; }
+.pt-oh-btn:disabled { opacity: .4; }
+.pt-oh-row { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
+.pt-oh-small { height: 44px; font-size: 18px; padding: 0; }
+.pt-oh-main { height: 78px; font-size: 22px; background: #1d5c3c; border-color: #27d98b; color: #fff; }
+.pt-run-hand { font-size: 16px; }
 
 .pt-run-btn {
   flex: 0 0 auto;

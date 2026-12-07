@@ -2,7 +2,7 @@
 // @name         FC Price Watch
 // @namespace    local.fc.price-watch
 // @author       Altenarista
-// @version      3.7.5
+// @version      3.7.6
 // @description  FC Price Watch met FUT.GG-PC-prijzen, PC-instapdoel, duidelijke zoekwaarschuwingen, handmatige live EA-BIN-scan met conservatieve limieten, stock-lijsten en QR-overdracht naar je telefoon.
 // @match        https://www.ea.com/*ultimate-team/web-app*
 // @match        https://www.easports.com/*ultimate-team/web-app*
@@ -5360,27 +5360,39 @@ function priceWatchMain(SCRIPT_VERSION) {
     else if (columns.length === 2 && markOf(columns[index]) && markOf(columns[index]) !== platform) index = 1 - index;
     const column = columns[index];
     const price = column.match(/(\d+(?:[.,]\d+)?)\s*(k)?/i);
-    // Prices in these tips are in thousands ("<110" = 110k).
-    const coins = /\bskip\b/i.test(column) || !price ? null : fodderCoins(price[1]);
+    // Prices in these tips are in thousands ("<110" = 110k, "<275k" = 275k); 1000+ are coins ("<264000").
+    const tipCoins = value => {
+      const number = parseFloat(String(value).replace(",", "."));
+      if (!Number.isFinite(number) || number <= 0) return null;
+      return Math.round(number < 1000 ? number * 1000 : number);
+    };
+    const coins = /\bskip\b/i.test(column) || !price ? null : tipCoins(price[1]);
     // The other platform's price still helps to recognise the card ("Felix-84 <197 / skip").
     const anyPrice = columns.map(text => !/\bskip\b/i.test(text) && text.match(/(\d+(?:[.,]\d+)?)/)).find(Boolean);
-    return { coins, skip: !coins, fitCoins: coins || (anyPrice ? fodderCoins(anyPrice[1]) : null) };
+    return { coins, skip: !coins, fitCoins: coins || (anyPrice ? tipCoins(anyPrice[1]) : null) };
   }
 
   // The same tips without a rating: "Pacho <120 / <105", "Saliba <16 / skip", "Hakimi low 90s / low 80s".
   // Two columns are required: a single "Name <230" stays a follow-up price for an existing snipe list.
   const TIP_PRICE_COLUMN = /^(?:skip|(?:[<≤~]|(?:low|mid|high)\s)?\s*\d+(?:[.,]\d+)?(?:\s*[-–]\s*\d+(?:[.,]\d+)?)?\s*(?:k|s)?\s*(?:pc|console|ps[45]?|xbox)?)$/i;
 
-  function parseUnratedPriceLine(rawLine, platform) {
+  // Promo tags in tip lists ("Enzo Fernandez TS <275k", "Pedri TOTW <285k"): a special card, not the regular one.
+  const PROMO_TAG = /\b(ts|rttk|rttf|hof|fs|totw|tots|toty|potm|ucl|uel|uwcl|futties|trailblazers?|thunderstruck|heroes?)\b/ig;
+
+  // single: part of a list of "Name <275k" lines (one price, no rating); see parsePlayerTip.
+  function parseUnratedPriceLine(rawLine, platform, single) {
     if (PRICE_LINE.test(rawLine)) return null; // "Golds <650 / <700" is about quality, not a player
-    const line = rawLine.replace(/@\w+/g, " ").replace(/[•*_`>]+/g, " ").trim();
+    let line = rawLine.replace(/@\w+/g, " ").replace(/[•*_`>]+/g, " ").trim();
+    const head = line.split(/[<≤~]/)[0];
+    const tags = head.match(PROMO_TAG) || [];
+    if (tags.length) line = head.replace(PROMO_TAG, " ").replace(/\s+/g, " ").trim() + " " + line.slice(head.length);
     const at = line.search(/\s*[<≤~]|\s+(?:low|mid|high|skip)\b/i);
     if (at <= 0) return null;
     const name = line.slice(0, at).trim();
     if (/\d/.test(name) || name.split(/\s+/).length > 4 || matchLeague(name)) return null;
     const columns = line.slice(at).replace(/\(.*?\)/g, " ").split("/").map(column => column.trim()).filter(Boolean);
-    if (columns.length !== 2 || !columns.every(column => TIP_PRICE_COLUMN.test(column)) || columns.every(column => /^skip$/i.test(column))) return null;
-    return { name, rating: null, ...pickTipColumn(columns, platform) };
+    if ((columns.length !== 2 && !(single && columns.length === 1)) || !columns.every(column => TIP_PRICE_COLUMN.test(column)) || columns.every(column => /^skip$/i.test(column))) return null;
+    return { name, rating: null, special: tags.length > 0, wantRarity: tags.some(tag => /^totw$/i.test(tag)) ? 3 : null, ...pickTipColumn(columns, platform) };
   }
 
   // The tip's rating is usually a special (TOTW/promo) of the player: "Hemp-88" while her regular card is 87.
@@ -5533,11 +5545,11 @@ function priceWatchMain(SCRIPT_VERSION) {
 
   // A priced tip without a rating: the regular card when its Genie price is within 1.5× of the tip's fit,
   // otherwise the normal (non-holo) version closest to the tip price.
-  function pickUnratedVersion(versions, baseId, tipCoins) {
+  function pickUnratedVersion(versions, baseId, tipCoins, special) {
     const regular = versions.find(version => version.definitionId === baseId) || null;
     if (!tipCoins) return regular || versions[0] || null;
     const FAR = Math.log(1.5);
-    if (regular && versionCost(regular, tipCoins) <= FAR) return regular;
+    if (regular && !special && versionCost(regular, tipCoins) <= FAR) return regular;
     const best = versions.filter(version => !isHolo(version)).sort((a, b) => versionCost(a, tipCoins) - versionCost(b, tipCoins))[0];
     return best && versionCost(best, tipCoins) <= FAR ? best : regular || best || versions[0] || null;
   }
@@ -5560,8 +5572,10 @@ function priceWatchMain(SCRIPT_VERSION) {
     const seen = new Set();
     let skipped = 0;
     const platform = userPlatform();
+    // 3+ lines "Name <275k" (one price, no rating) = a tip list; a single such line stays a follow-up price.
+    const single = String(text || "").split(/\r?\n/).filter(line => !parseRatedPriceLine(line, platform) && parseUnratedPriceLine(line, platform, true)).length >= 3;
     String(text || "").split(/\r?\n/).forEach(rawLine => {
-      const rated = parseRatedPriceLine(rawLine, platform) || parseUnratedPriceLine(rawLine, platform);
+      const rated = parseRatedPriceLine(rawLine, platform) || parseUnratedPriceLine(rawLine, platform, single);
       if (rated) {
         const match = rated.rating ? matchRatedPlayer(rated.name, rated.rating) : matchPlayer(rated.name);
         if (!match.player) {
@@ -5570,7 +5584,7 @@ function priceWatchMain(SCRIPT_VERSION) {
         }
         if (seen.has(match.player.id)) return;
         seen.add(match.player.id);
-        players.push(Object.assign(match, { raw: rawLine.trim(), fixedMax: rated.coins, skip: rated.skip, priced: true, tipRating: rated.rating, fitCoins: rated.fitCoins }));
+        players.push(Object.assign(match, { raw: rawLine.trim(), fixedMax: rated.coins, skip: rated.skip, priced: true, tipRating: rated.rating, fitCoins: rated.fitCoins, special: !!rated.special, wantRarity: rated.wantRarity || null }));
         return;
       }
       if (rawLine.trim().split(/\s+/).length > 10) return; // a sentence, not a list of names
@@ -13932,7 +13946,7 @@ function priceWatchMain(SCRIPT_VERSION) {
           const wanted = item.wantRarity ? versions.filter(version => version.rarity === item.wantRarity && !isHolo(version) &&
             (!item.tipRating || version.rating === item.tipRating)).sort((a, b) => b.rating - a.rating)[0] : null;
           const pick = wanted || (item.tipRating ? pickVersion(versions, item.tipRating, parsePrice(maxInput.value) || item.fitCoins)
-            : pickUnratedVersion(versions, player.id, parsePrice(maxInput.value) || item.fitCoins));
+            : pickUnratedVersion(versions, player.id, parsePrice(maxInput.value) || item.fitCoins, item.special));
           versionState.playerId = player.id;
           versionState.versions = versions;
           versionSelect.value = "";

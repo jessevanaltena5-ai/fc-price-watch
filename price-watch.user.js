@@ -2,7 +2,7 @@
 // @name         FC Price Watch
 // @namespace    local.fc.price-watch
 // @author       Altenarista
-// @version      3.7.7
+// @version      3.7.8
 // @description  FC Price Watch met FUT.GG-PC-prijzen, PC-instapdoel, duidelijke zoekwaarschuwingen, handmatige live EA-BIN-scan met conservatieve limieten, stock-lijsten en QR-overdracht naar je telefoon.
 // @match        https://www.ea.com/*ultimate-team/web-app*
 // @match        https://www.easports.com/*ultimate-team/web-app*
@@ -560,7 +560,10 @@ function priceWatchMain(SCRIPT_VERSION) {
   // IDs from player-prices-index are reconstructed as id0, then cumulative deltas in d; p[i] is that ID's PC price.
   const FUTGG_GAME_YEAR = 27;
   const FUTGG_MANIFEST_URL = `https://r2.fut.gg/${FUTGG_GAME_YEAR}/manifest.json`;
-  const FUTGG_REFRESH_MS = 60 * 1000; // Check the external FUT.GG manifest each minute; this does not call EA market search.
+  // FUT.GG publishes a new feed every ~2-8 min (measured 2026-12-08, always ~:17-:22 s past a minute), so the
+  // small manifest is checked every 15 s: new prices are here within seconds. No EA market search.
+  const FUTGG_REFRESH_MS = 15 * 1000;
+  let futggFeedChanges = []; // times this tab saw a new FUT.GG feed (newest last, max 12)
   let futggPrices = Object.create(null);
   let futggPricesAt = 0;
   let futggPlatform = "pc"; // platform of the loaded FUT.GG price feed
@@ -646,6 +649,10 @@ function priceWatchMain(SCRIPT_VERSION) {
         futggPlatform = feedPlatform;
         futggStage = L("succesvol bijgewerkt", "updated successfully");
         futggLastError = L("geen", "none");
+        if (futggFeedKey && feedKey !== futggFeedKey) { // not the first load of this tab
+          futggFeedChanges = futggFeedChanges.concat(Date.now()).slice(-12);
+          window.setTimeout(() => document.querySelectorAll(".pt-fx-ggtick").forEach(chip => chip.classList.remove("pt-fx-ggnew")), 5000);
+        }
         futggFeedKey = feedKey;
         console.info(L(`Price Watch: FUT.GG PC-feed bijgewerkt (${Object.keys(next).length} prijzen).`, `Price Watch: FUT.GG PC feed updated (${Object.keys(next).length} prices).`));
         logFutggPriceDiagnostics();
@@ -663,8 +670,30 @@ function priceWatchMain(SCRIPT_VERSION) {
     return futggLoading;
   }
 
-  // Check the small external manifest each minute; its hash changes when FUT.GG publishes a new dynamic feed.
+  // Check the small external manifest every 15 s; its hash changes when FUT.GG publishes a new dynamic feed.
   window.setInterval(() => refreshFutggPrices(false), FUTGG_REFRESH_MS);
+  // Flip: "🔄 FUT.GG 1:20" = time since new FUT.GG prices came in; flashes for 5 s when they do.
+  function futggTickText() {
+    const last = futggFeedChanges[futggFeedChanges.length - 1] || futggPricesAt;
+    if (!last) return "🔄 FUT.GG …";
+    const secs = Math.max(0, Math.floor((Date.now() - last) / 1000));
+    return `🔄 FUT.GG ${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, "0")}`;
+  }
+  function futggTickTitle() {
+    const gaps = futggFeedChanges.slice(1).map((t, i) => t - futggFeedChanges[i]);
+    const avg = gaps.length ? Math.round(gaps.reduce((a, b) => a + b, 0) / gaps.length / 6000) / 10 : 0;
+    return L("Tijd sinds FUT.GG nieuwe prijzen publiceerde (de app kijkt elke 15 s). FUT.GG ververst niet op een vast ritme: meestal elke 2–8 min. " +
+      "Knippert = net nieuwe prijzen: kijk dan naar je 🟢/🟡." + (avg ? ` Hier gemeten: gemiddeld elke ${avg} min.` : ""),
+      "Time since FUT.GG published new prices (the app checks every 15 s). FUT.GG has no fixed rhythm: usually every 2–8 min. " +
+      "Flashing = new prices just came in: check your 🟢/🟡." + (avg ? ` Measured here: every ${avg} min on average.` : ""));
+  }
+  function futggTickChip() {
+    const last = futggFeedChanges[futggFeedChanges.length - 1] || 0;
+    const chip = el("span", "pt-fx-ggtick" + (last && Date.now() - last < 5000 ? " pt-fx-ggnew" : ""), futggTickText());
+    chip.title = futggTickTitle();
+    return chip;
+  }
+  window.setInterval(() => document.querySelectorAll(".pt-fx-ggtick").forEach(chip => { chip.textContent = futggTickText(); }), 1000);
   window.setTimeout(() => refreshFutggPrices(true), 2500);
 
   function genie() {
@@ -2763,7 +2792,7 @@ function priceWatchMain(SCRIPT_VERSION) {
       const summary = L(`${list.length} speler(s)`, `${list.length} player(s)`) + (hits ? L(` · ${hits} op of onder doel`, ` · ${hits} at or below target`) : "");
       if (pcDevice()) {
         status.textContent = futggPricesAt
-          ? L(`${summary} · FUT.GG PC-feed bijgewerkt om ${formatTime(futggPricesAt)} · manifest elke minuut gecontroleerd`, `${summary} · FUT.GG PC feed updated at ${formatTime(futggPricesAt)} · manifest checked every minute`) + (genieLoading ? L(" · prijzen worden ververst", " · refreshing prices") : "")
+          ? L(`${summary} · FUT.GG PC-feed bijgewerkt om ${formatTime(futggPricesAt)} · manifest elke 15 s gecontroleerd`, `${summary} · FUT.GG PC feed updated at ${formatTime(futggPricesAt)} · manifest checked every 15 s`) + (genieLoading ? L(" · prijzen worden ververst", " · refreshing prices") : "")
           : genieLoading
             ? L(`${summary} · prijzen ophalen…`, `${summary} · fetching prices…`)
             : genieRequestedAt
@@ -13101,6 +13130,7 @@ function priceWatchMain(SCRIPT_VERSION) {
       status.appendChild(verdictBox);
       if (summary || detailLines.length) {
         const line = el("div", "pt-fx-summary", summary);
+        line.append(" · ", futggTickChip());
         if (detailLines.length) line.appendChild(fgInfo(L("Details", "Details"), detailLines));
         status.appendChild(line);
       }
@@ -16098,6 +16128,9 @@ function priceWatchMain(SCRIPT_VERSION) {
 .pt-fgi-usual { stroke: #8d9aae; stroke-width: 1; stroke-dasharray: 4 4; vector-effect: non-scaling-stroke; }
 .pt-fgi-best { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; font-size: 12px; }
 .pt-fgi-hourly { margin-top: 10px; }
+.pt-fx-ggtick { font-variant-numeric: tabular-nums; white-space: nowrap; border-radius: 6px; padding: 0 4px; }
+.pt-fx-ggnew { animation: pt-ggflash .5s ease-in-out 10 alternate; color: #04170c; }
+@keyframes pt-ggflash { from { background: transparent; color: inherit; } to { background: #27d98b; color: #04170c; } }
 .pt-fgi-hourly-body { display: grid; gap: 3px; margin-top: 6px; font-size: 12px; font-variant-numeric: tabular-nums; }
 .pt-fgi-hourly-row { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: baseline; }
 .pt-fgi-hourly-row b { min-width: 22px; color: #fff; }

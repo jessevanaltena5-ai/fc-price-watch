@@ -2,7 +2,7 @@
 // @name         FC Price Watch
 // @namespace    local.fc.price-watch
 // @author       Altenarista
-// @version      3.7.6
+// @version      3.7.7
 // @description  FC Price Watch met FUT.GG-PC-prijzen, PC-instapdoel, duidelijke zoekwaarschuwingen, handmatige live EA-BIN-scan met conservatieve limieten, stock-lijsten en QR-overdracht naar je telefoon.
 // @match        https://www.ea.com/*ultimate-team/web-app*
 // @match        https://www.easports.com/*ultimate-team/web-app*
@@ -1183,6 +1183,7 @@ function priceWatchMain(SCRIPT_VERSION) {
     if (data.nf) mergeNotFound(data.nf);
     if (data.mo) takeMomentum(data.mo);
     if (data.pr) mergePromos(data.pr);
+    if (data.fh) mergeFodderHourly(data.fh); // fodder every 15 min, measured by any pc
   }
   // For the gist: this pc's calibration next to the others it knows; device heartbeats.
   function calibrationForRelay() {
@@ -1245,13 +1246,14 @@ function priceWatchMain(SCRIPT_VERSION) {
         if (remote) mergeShared(await readRelay(remote));
       } catch (_) { /* first push, or GitHub busy: send what we have */ }
       const data = { ...buildTransferData(), l: relay.phoneListAt || 0, s: transferStatusForRelay(), x: extraPrices(extraIds), cr: clubRiseForRelay(), bm: readJson(BOUGHT_KEY, {}), h: flipHistoryForRelay(), fb: futbinForRelay(), fs: flipSettingsForRelay(), mk: getMarketRaw(),
-        sl: signalLog(), fc: calibrationForRelay(), dev: devicesForRelay(), dp: dayPricesForRelay(), nf: futbinNotFound(), pr: promoData || undefined, ma: marketForRelay(), me: marketError ? [marketErrorAt, marketError.slice(0, 120)] : 0, v: SCRIPT_VERSION || "" };
+        fh: getFodderHourly(), sl: signalLog(), fc: calibrationForRelay(), dev: devicesForRelay(), dp: dayPricesForRelay(), nf: futbinNotFound(), pr: promoData || undefined, ma: marketForRelay(), me: marketError ? [marketErrorAt, marketError.slice(0, 120)] : 0, v: SCRIPT_VERSION || "" };
       const sent = data.fb ? Object.keys(data.fb).length : 0;
       const newest = newestCheckAt(data.fb);
       if (canPack()) {
-        data.z = await packRelay({ fb: data.fb, dp: data.dp, mo: momentumForRelay() });
+        data.z = await packRelay({ fb: data.fb, dp: data.dp, mo: momentumForRelay(), fh: data.fh });
         delete data.fb;
         delete data.dp;
+        delete data.fh;
       }
       await relayCall("push", { gistId: relay.gistId, file: RELAY_FILE, content: JSON.stringify(data) });
       relayFbSent = sent;
@@ -7292,6 +7294,7 @@ function priceWatchMain(SCRIPT_VERSION) {
       });
       futggCheapest = { at: Date.now(), byRating, platform: requested };
       try { fodderCalAdd(); } catch (_) { /* calibration is optional */ }
+      try { fodderHourlyAdd(); } catch (_) { /* the hourly log is optional */ }
       return true;
     }).catch(error => {
       console.warn(L("Price Watch: FUT.GG cheapest-by-rating ophalen mislukt; eigen berekening blijft actief.", "Price Watch: fetching FUT.GG cheapest-by-rating failed; own calculation stays active."), error);
@@ -7804,6 +7807,113 @@ function priceWatchMain(SCRIPT_VERSION) {
     all[key] = set;
     try { localStorage.setItem(FODDER_CAL_KEY, JSON.stringify(all)); } catch (_) { /* next time */ }
   }
+  // Fodder per 15 min (live FUT.GG: mean of the 10 cheapest regular cards), 30 days (~170 KB): shows short spikes,
+  // e.g. right after a content drop at 18:00 UK, that FUTBIN's day averages hide.
+  const FODDER_HOURLY_KEY = "pt_fodder_hourly_v1"; // { pc|console: [[t, v83, v84, … v91]] }
+  const FODDER_HOURLY_RATINGS = [83, 84, 85, 86, 87, 88, 89, 90, 91];
+  const FODDER_HOURLY_STEP_MS = 14 * 60 * 1000;
+  function getFodderHourly() {
+    try { return JSON.parse(localStorage.getItem(FODDER_HOURLY_KEY) || "{}") || {}; } catch (_) { return {}; }
+  }
+  function fodderHourlyAdd() {
+    const key = userPlatform() === "console" ? "console" : "pc";
+    const all = getFodderHourly();
+    const rows = Array.isArray(all[key]) ? all[key] : [];
+    const now = Date.now();
+    if (rows.length && now - rows[rows.length - 1][0] < FODDER_HOURLY_STEP_MS) return;
+    const values = FODDER_HOURLY_RATINGS.map(rating => fbFodderLive(rating, false, true) || 0);
+    if (!values.some(Boolean)) return;
+    rows.push([now, ...values]);
+    all[key] = rows.filter(row => now - row[0] < 30 * 24 * 3600000);
+    try { localStorage.setItem(FODDER_HOURLY_KEY, JSON.stringify(all)); } catch (_) { /* next time */ }
+  }
+  // From the gist: the readings of all pcs in one series. Readings less than 10 min apart are one moment
+  // (two pcs online at once); a rating one of them missed (0) is filled from the other.
+  function mergeFodderHourly(incoming) {
+    if (!incoming || typeof incoming !== "object") return;
+    const all = getFodderHourly();
+    let changed = false;
+    ["pc", "console"].forEach(key => {
+      const theirs = Array.isArray(incoming[key]) ? incoming[key] : [];
+      if (!theirs.length) return;
+      const mine = Array.isArray(all[key]) ? all[key] : [];
+      const merged = [];
+      mine.concat(theirs).filter(row => Array.isArray(row) && row[0] > 0 && Date.now() - row[0] < 30 * 24 * 3600000)
+        .sort((a, b) => a[0] - b[0])
+        .forEach(row => {
+          const last = merged[merged.length - 1];
+          if (last && row[0] - last[0] < 10 * 60000) {
+            row.slice(1).forEach((value, i) => { if (!last[i + 1] && value > 0) last[i + 1] = value; });
+            return;
+          }
+          merged.push(row.slice());
+        });
+      if (JSON.stringify(merged) !== JSON.stringify(mine)) { all[key] = merged; changed = true; }
+    });
+    if (changed) try { localStorage.setItem(FODDER_HOURLY_KEY, JSON.stringify(all)); } catch (_) { /* next time */ }
+  }
+  // Per rating over the last `hours`: now, low and high with their times, and the biggest rise within 2 h.
+  function fodderHourlyStats(hours) {
+    const rows = (getFodderHourly()[userPlatform() === "console" ? "console" : "pc"] || []).filter(row => Date.now() - row[0] < hours * 3600000);
+    return FODDER_HOURLY_RATINGS.map((rating, i) => {
+      const series = rows.map(row => [row[0], row[i + 1]]).filter(point => point[1] > 0);
+      if (series.length < 2) return null;
+      const low = series.reduce((a, b) => (b[1] < a[1] ? b : a));
+      const high = series.reduce((a, b) => (b[1] > a[1] ? b : a));
+      let jump = null;
+      series.forEach((point, j) => {
+        for (let k = j + 1; k < series.length && series[k][0] - point[0] <= 2 * 3600000; k++) {
+          const rise = series[k][1] / point[1] - 1;
+          // The steepest rise; at the same rise the shortest one (the moment it jumped).
+          const span = series[k][0] - point[0];
+          if (!jump || rise > jump.rise + 0.001 || (Math.abs(rise - jump.rise) <= 0.001 && span < jump.to[0] - jump.from[0])) jump = { rise, from: point, to: series[k] };
+        }
+      });
+      return { rating, series, now: series[series.length - 1][1], low, high, jump };
+    }).filter(Boolean);
+  }
+  function drawFodderHourly(box) {
+    const wrap = el("div", "pt-fgi-hourly");
+    const head = el("div", "pt-fgi-top");
+    const pick = el("select", "pt-stock-select");
+    [[24, L("24 uur", "24 hours")], [72, L("3 dagen", "3 days")], [168, L("7 dagen", "7 days")], [720, L("30 dagen", "30 days")]].forEach(([value, label]) => pick.appendChild(new Option(label, String(value))));
+    pick.value = String(drawFodderHourly.hours || 24);
+    head.append(el("span", "pt-muted", L("Fodder per kwartier (FUT.GG, laagste BIN's)", "Fodder every 15 min (FUT.GG, lowest BINs)")), pick);
+    head.title = L("Elke 15 min slaat je pc het gemiddelde van de 10 goedkoopste gewone kaarten per rating op (30 dagen). " +
+      "Zo zie je korte pieken, zoals vlak na een content drop (19:00), die FUTBIN's dagprijzen niet laten zien. Alle pc's met je token meten mee en delen het via de gist; je telefoon ziet het ook. Alleen zolang de web app op minstens één pc open is.",
+      "Every 15 min your pc stores the mean of the 10 cheapest regular cards per rating (30 days). " +
+      "That shows short spikes, e.g. right after a content drop (19:00), which FUTBIN's day prices hide. All pcs with your token measure and share it via the gist; your phone sees it too. Only while the web app is open on at least one pc.");
+    const body = el("div", "pt-fgi-hourly-body");
+    const k = value => (value >= 1000 ? `${+(value / 1000).toFixed(value >= 10000 ? 1 : 2)}K` : String(Math.round(value)));
+    const when = t => {
+      const date = new Date(t);
+      const sameDay = date.toDateString() === new Date().toDateString();
+      return (sameDay ? "" : date.toLocaleDateString(uiLang() === "nl" ? "nl-NL" : "en-GB", { weekday: "short" }) + " ") + formatTime(t);
+    };
+    const draw = () => {
+      body.textContent = "";
+      const stats = fodderHourlyStats(drawFodderHourly.hours || 24).filter(item => item.rating >= 84 && item.rating <= 90);
+      if (!stats.length) {
+        body.appendChild(el("div", "pt-muted", L("Nog geen metingen: dit vult zich elke 15 min zolang de web app op een van je pc's open is.",
+          "No readings yet: this fills every 15 min while the web app is open on your pc.")));
+        return;
+      }
+      stats.forEach(item => {
+        const row = el("div", "pt-fgi-hourly-row");
+        row.append(el("b", "", String(item.rating)), el("span", "", `${L("nu", "now")} ${k(item.now)}`),
+          el("span", "pt-muted", `${L("laag", "low")} ${k(item.low[1])} (${when(item.low[0])})`),
+          el("span", "pt-muted", `${L("hoog", "high")} ${k(item.high[1])} (${when(item.high[0])})`));
+        if (item.jump && item.jump.rise >= 0.05) {
+          row.appendChild(el("span", "pt-fgi-good", `📈 +${Math.round(item.jump.rise * 100)}% ${when(item.jump.from[0])}→${formatTime(item.jump.to[0])}`));
+        }
+        body.appendChild(row);
+      });
+    };
+    pick.addEventListener("change", () => { drawFodderHourly.hours = Number(pick.value) || 24; draw(); });
+    draw();
+    wrap.append(head, body);
+    box.appendChild(wrap);
+  }
   let fodderOffsetCache = { at: 0, values: {} };
   function fodderOffset(rating) {
     if (Date.now() - fodderOffsetCache.at > 60000) fodderOffsetCache = { at: Date.now(), values: {} };
@@ -8284,6 +8394,7 @@ function priceWatchMain(SCRIPT_VERSION) {
       box.appendChild(list);
     }
     drawFodderTrade(box, fodderMarketLevel());
+    drawFodderHourly(box);
   }
   // Per day: median over 84–88 of (price / that rating's 30-day median) × 100; last 60 days.
   function fbFodderIndex(set) {
@@ -15986,6 +16097,10 @@ function priceWatchMain(SCRIPT_VERSION) {
 .pt-fgi-line { fill: none; stroke: #63b3ff; stroke-width: 2; vector-effect: non-scaling-stroke; }
 .pt-fgi-usual { stroke: #8d9aae; stroke-width: 1; stroke-dasharray: 4 4; vector-effect: non-scaling-stroke; }
 .pt-fgi-best { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; font-size: 12px; }
+.pt-fgi-hourly { margin-top: 10px; }
+.pt-fgi-hourly-body { display: grid; gap: 3px; margin-top: 6px; font-size: 12px; font-variant-numeric: tabular-nums; }
+.pt-fgi-hourly-row { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: baseline; }
+.pt-fgi-hourly-row b { min-width: 22px; color: #fff; }
 .pt-fgi-chip { padding: 2px 8px; border-radius: 999px; border: 1px solid rgba(148, 178, 230, .2); font-variant-numeric: tabular-nums; }
 .pt-fgi-chip-best { border-color: #27d98b; color: #27d98b; }
 .pt-fgi-trade-wrap { overflow-x: auto; margin-top: 10px; }

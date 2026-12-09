@@ -2,7 +2,7 @@
 // @name         FC Price Watch
 // @namespace    local.fc.price-watch
 // @author       Altenarista
-// @version      3.7.8
+// @version      3.7.9
 // @description  FC Price Watch met FUT.GG-PC-prijzen, PC-instapdoel, duidelijke zoekwaarschuwingen, handmatige live EA-BIN-scan met conservatieve limieten, stock-lijsten en QR-overdracht naar je telefoon.
 // @match        https://www.ea.com/*ultimate-team/web-app*
 // @match        https://www.easports.com/*ultimate-team/web-app*
@@ -423,6 +423,22 @@ function priceWatchMain(SCRIPT_VERSION) {
     } catch (error) {
       console.warn(L("Price Watch: lijst kon niet worden opgeslagen.", "Price Watch: list could not be saved."), error);
     }
+    listeners.forEach(listener => listener());
+  }
+
+  // ☑ Players to snipe in "▶ Afgaan" (per device). None ticked = all players.
+  const RUN_PICKS_KEY = "pt_run_picks_v1";
+  function getRunPicks() {
+    try {
+      const ids = JSON.parse(localStorage.getItem(RUN_PICKS_KEY) || "[]");
+      const watched = new Set(getWatch().map(entry => entry.definitionId));
+      return new Set((Array.isArray(ids) ? ids : []).filter(id => watched.has(id)));
+    } catch (_) { return new Set(); }
+  }
+  function setRunPick(definitionId, on) {
+    const picks = getRunPicks();
+    if (on) picks.add(definitionId); else picks.delete(definitionId);
+    try { localStorage.setItem(RUN_PICKS_KEY, JSON.stringify([...picks])); } catch (_) { /* this session only */ }
     listeners.forEach(listener => listener());
   }
 
@@ -2477,6 +2493,13 @@ function priceWatchMain(SCRIPT_VERSION) {
     walk.addEventListener("click", async () => {
       if (!(await startWatchRun())) showToast(L("Nog geen spelers om af te gaan.", "No players to go through yet."), false);
     });
+    const showWalk = () => {
+      const picked = getRunPicks().size;
+      const text = picked ? L(`▶ Afgaan (${picked})`, `▶ Go through (${picked})`) : L("▶ Alles afgaan", "▶ Go through all");
+      if (walk.textContent !== text) walk.textContent = text;
+    };
+    showWalk();
+    pageListener(showWalk);
     const chime = el("button", "pt-watch-refresh");
     chime.type = "button";
     const showChime = () => {
@@ -2641,7 +2664,14 @@ function priceWatchMain(SCRIPT_VERSION) {
       });
       lowest.addEventListener("click", startLowest);
       const nameWrap = el("div", "pt-name-wrap");
-      nameWrap.append(name, copy, search); // 🏷️ live BIN scan removed: use EA's own Compare price on the card
+      const pick = el("input", "pt-run-pick");
+      pick.type = "checkbox";
+      pick.checked = getRunPicks().has(entry.definitionId);
+      pick.title = L("Aanvinken = meenemen in ▶ Afgaan (niets aangevinkt = alle spelers). Eén speler: elke ▶ zoekt hem opnieuw met min bid +50.",
+        "Tick = include in ▶ Go through (nothing ticked = all players). One player: every ▶ searches him again with min bid +50.");
+      pick.setAttribute("aria-label", L(`${entry.name} meenemen in de ronde`, `Include ${entry.name} in the round`));
+      pick.addEventListener("change", () => setRunPick(entry.definitionId, pick.checked));
+      nameWrap.append(pick, name, copy, search); // 🏷️ live BIN scan removed: use EA's own Compare price on the card
       nameCell.appendChild(nameWrap);
 
       const priceCell = el("td", "pt-col-price");
@@ -7110,7 +7140,7 @@ function priceWatchMain(SCRIPT_VERSION) {
 
     const nextButton = runBar.querySelector(".pt-run-next");
     const atEnd = run.index >= rules.length - 1;
-    nextButton.disabled = runLoading || rules.length < 2;
+    nextButton.disabled = runLoading; // one card: "Opnieuw" searches it again with min bid +50
     nextButton.textContent = atEnd ? L(`↻ Opnieuw (1/${rules.length})`, `↻ Again (1/${rules.length})`) : L("Volgende ▶", "Next ▶");
     nextButton.title = atEnd ? L("Terug naar de eerste en opnieuw beginnen", "Back to the first and start over") : L("Volgende klaarzetten (zoeken doe je zelf)", "Set up next (you search yourself)");
     runBar.querySelector(".pt-run-prev").disabled = runLoading || run.index <= 0;
@@ -7579,7 +7609,8 @@ function priceWatchMain(SCRIPT_VERSION) {
     } catch (error) {
       console.warn(L("Price Watch: versies opzoeken mislukt.", "Price Watch: looking up versions failed."), error);
     }
-    const players = getWatch().map(entry => ({
+    const picks = getRunPicks();
+    const players = getWatch().filter(entry => !picks.size || picks.has(entry.definitionId)).map(entry => ({
       definitionId: entry.definitionId,
       name: entry.name,
       rating: entry.rating,
@@ -16247,6 +16278,7 @@ function priceWatchMain(SCRIPT_VERSION) {
 .pt-watch-table .pt-sortable.pt-sorted::after { content: " ▲"; opacity: 1; }
 
 .pt-name-wrap { display: flex; align-items: center; min-width: 0; }
+.pt-run-pick { width: 20px; height: 20px; margin: 0 6px 0 0; flex: none; accent-color: #27d98b; cursor: pointer; }
 .pt-watch-name {
   flex: 0 1 auto;
   min-width: 0;

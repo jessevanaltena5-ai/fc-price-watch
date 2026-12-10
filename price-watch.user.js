@@ -2,7 +2,7 @@
 // @name         FC Price Watch
 // @namespace    local.fc.price-watch
 // @author       Altenarista
-// @version      3.7.9
+// @version      3.8.0
 // @description  FC Price Watch met FUT.GG-PC-prijzen, PC-instapdoel, duidelijke zoekwaarschuwingen, handmatige live EA-BIN-scan met conservatieve limieten, stock-lijsten en QR-overdracht naar je telefoon.
 // @match        https://www.ea.com/*ultimate-team/web-app*
 // @match        https://www.easports.com/*ultimate-team/web-app*
@@ -4405,6 +4405,24 @@ function priceWatchMain(SCRIPT_VERSION) {
     return null;
   }
 
+  // Fodder on "Bieden": every regular (common/rare) card on the market or in Transfer Targets gets the
+  // bid colour against YOUR max for its rating (Fodder tab). Not your own listings. Only colours, no bids.
+  function fodderBidInfo(item) {
+    if (!item || (item.type && item.type !== "player")) return null;
+    const state = getFodder();
+    if (!state || state.mode === "bin") return null;
+    const rating = Number(item.rating) || 0;
+    if (Number(item.rareflag) > 1) return null; // specials are not fodder
+    const max = Number((state.targets[rating] || {}).max) || 0;
+    if (!(max > 0)) return null;
+    try {
+      if (pileItems(repositories.Item && repositories.Item.transfer).some(own => own && own.id === item.id)) return null;
+    } catch (_) { /* unknown: show it */ }
+    let sell = 0;
+    try { sell = fbFodderLive(rating, false, true) || 0; } catch (_) { /* no price */ }
+    return { fodder: true, rating, list: { name: `${rating}-rated` }, player: { sell: 0 }, max, sell };
+  }
+
   // Auction end times per tradeId. EA's auction.expires is the seconds left when the data came in; a
   // re-render can reuse old data, so only an earlier estimate replaces the one we have (no extensions).
   const auctionEnds = new Map();
@@ -4606,7 +4624,7 @@ function priceWatchMain(SCRIPT_VERSION) {
     markSearchVersion(root, item);
     root.querySelectorAll(".pt-mb-badge").forEach(node => node.remove());
     root.classList.remove("pt-mb-hot", "pt-mb-over", "pt-mb-ok", "pt-mb-highest", "pt-mb-tilerow", "pt-mb-bin", "pt-mb-binhot");
-    const info = massBidInfo(item) || runBinInfo(item);
+    const info = massBidInfo(item) || runBinInfo(item) || fodderBidInfo(item);
     if (!info || !auctionOf(item)) return;
     const badge = el("div", "pt-mb-badge");
     badge.__ptItem = item;
@@ -4914,7 +4932,7 @@ function priceWatchMain(SCRIPT_VERSION) {
     }
     if (!root) return;
     let line = root.querySelector(".pt-mb-panel");
-    const info = massBidInfo(item);
+    const info = massBidInfo(item) || fodderBidInfo(item);
     if (!info || !auctionOf(item)) {
       if (line) line.remove();
       return;
@@ -4932,7 +4950,9 @@ function priceWatchMain(SCRIPT_VERSION) {
       line.append(
         el("div", "pt-mb-panel-main", `🎯 ${advice.text}${advice.left != null ? L(` · nog ${formatLeft(advice.left)}`, ` · ${formatLeft(advice.left)} left`) : ""}`),
         el("div", "pt-mb-panel-sub", (advice.kind === "over" ? L("Niet bieden: boven je max bod. ", "Don't bid: above your max bid. ") : wait ? L("Wacht tot de laatste 30 seconden. ", "Wait until the last 30 seconds. ") : advice.hot ? L("Laatste 30 seconden: nu bieden. ", "Last 30 seconds: bid now. ") : "") +
-          (info.list.massBid.flip
+          (info.fodder
+            ? L(`Fodder ${info.rating}: jouw max ${priceFormat.format(info.max)} (Fodder-tab)${info.sell ? ` · nu ${priceFormat.format(info.sell)}` : ""}`, `Fodder ${info.rating}: your max ${priceFormat.format(info.max)} (Fodder tab)${info.sell ? ` · now ${priceFormat.format(info.sell)}` : ""}`)
+            : info.list.massBid.flip
             ? ft("mb_flipLine", { sell: info.sell ? priceFormat.format(info.sell) : "—" })
             : `${L("Verkoop", "Sell")} ${info.sell ? priceFormat.format(info.sell) : "—"}${info.player.sell ? L(" (jouw BIN)", " (your BIN)") : " (FUT.GG)"} · max = BIN − ${massBidPct(info.list)}%`) +
           (advice.bid && info.sell ? L(` · bij ${priceFormat.format(advice.bid)}: ${formatSigned(flipNet(info.sell, advice.bid))} na 5%`, ` · at ${priceFormat.format(advice.bid)}: ${formatSigned(flipNet(info.sell, advice.bid))} after 5%`) : ""))

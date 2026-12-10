@@ -2,7 +2,7 @@
 // @name         FC Price Watch
 // @namespace    local.fc.price-watch
 // @author       Altenarista
-// @version      3.8.0
+// @version      3.8.1
 // @description  FC Price Watch met FUT.GG-PC-prijzen, PC-instapdoel, duidelijke zoekwaarschuwingen, handmatige live EA-BIN-scan met conservatieve limieten, stock-lijsten en QR-overdracht naar je telefoon.
 // @match        https://www.ea.com/*ultimate-team/web-app*
 // @match        https://www.easports.com/*ultimate-team/web-app*
@@ -4623,7 +4623,7 @@ function priceWatchMain(SCRIPT_VERSION) {
     noteSearchRow(root, item);
     markSearchVersion(root, item);
     root.querySelectorAll(".pt-mb-badge").forEach(node => node.remove());
-    root.classList.remove("pt-mb-hot", "pt-mb-over", "pt-mb-ok", "pt-mb-highest", "pt-mb-tilerow", "pt-mb-bin", "pt-mb-binhot");
+    root.classList.remove("pt-mb-hot", "pt-mb-over", "pt-mb-ok", "pt-mb-highest", "pt-mb-tilerow", "pt-mb-linerow", "pt-mb-bin", "pt-mb-binhot");
     const info = massBidInfo(item) || runBinInfo(item) || fodderBidInfo(item);
     if (!info || !auctionOf(item)) return;
     const badge = el("div", "pt-mb-badge");
@@ -4847,9 +4847,10 @@ function priceWatchMain(SCRIPT_VERSION) {
     const width = row.offsetWidth;
     const tile = width > 0 && width < 340;
     // Tile: the strip sits in EA's .rowContent (clicks on it reach EA's own tap handler); row: back under the name.
-    const home = tile ? (row.querySelector(".rowContent") || row) : (row.querySelector(".entityContainer") || row);
+    const home = tile ? (row.querySelector(".rowContent") || row) : row;
     if (badge.parentNode !== home) home.appendChild(badge);
     row.classList.toggle("pt-mb-tilerow", tile);
+    row.classList.toggle("pt-mb-linerow", !tile);
     badge.textContent = "";
     if (!advice) return;
     badge.className = `pt-mb-badge pt-mb-${advice.kind}${tile ? " pt-mb-tile" : ""}`;
@@ -4864,10 +4865,12 @@ function priceWatchMain(SCRIPT_VERSION) {
       return;
     }
     if (bin) badge.append(el("div", "pt-mb-binline", L(`⚡ Buy Now ${priceFormat.format(bin.price)} ≤ max ${priceFormat.format(badge.__ptInfo.max)} (${bin.under}% eronder)`, `⚡ Buy Now ${priceFormat.format(bin.price)} ≤ max ${priceFormat.format(badge.__ptInfo.max)} (${bin.under}% under)`)));
-    badge.append(el("span", "", `🎯 ${advice.text}`));
+    const main = el("span", "pt-mb-line-main", `🎯 ${advice.text}`);
+    badge.append(main);
     if (advice.left != null) {
       const endAt = auctionEnds.get((auctionOf(badge.__ptItem) || {}).tradeId);
-      badge.append(el("span", "pt-mb-left", ` · ${advice.left <= 0 ? L("loopt af", "ending") : formatLeft(advice.left)}${endAt && advice.left > 0 ? L(` (eindigt ${formatTime(endAt)})`, ` (ends ${formatTime(endAt)})`) : ""}`));
+      badge.append(el("span", "pt-mb-left", advice.left <= 0 ? L("loopt af", "ending")
+        : L(`nog ${formatLeft(advice.left)}${endAt ? ` · eindigt ${formatTime(endAt)}` : ""}`, `${formatLeft(advice.left)} left${endAt ? ` · ends ${formatTime(endAt)}` : ""}`)));
     }
   }
 
@@ -16413,6 +16416,10 @@ li.pt-version-other .entityContainer, li.pt-version-other .rowContent { opacity:
 .pt-mb-badge.pt-mb-won { color: #ffd76a; }
 .pt-mb-badge.pt-mb-lost { color: #9aa6b8; }
 .pt-mb-left { color: #ffd76a; }
+li.pt-mb-linerow { flex-wrap: wrap; }
+li.pt-mb-linerow > .pt-mb-badge:not(.pt-mb-tile) { flex: 0 0 100%; width: 100%; grid-column: 1 / -1; order: 99; box-sizing: border-box;
+  position: static; display: flex; flex-wrap: wrap; justify-content: space-between; gap: 2px 10px; margin: 0; padding: 6px 14px 8px;
+  border-top: 1px solid rgba(255,255,255,.08); font-size: 13px; }
 .listFUTItem.pt-mb-over:not(.pt-mb-tilerow), li.pt-mb-over:not(.pt-mb-tilerow) { opacity: .55; }
 .pt-mb-tilerow, .pt-mb-tilerow > .rowContent { position: relative; }
 .pt-mb-tilerow.pt-mb-over > :not(.pt-mb-badge) { opacity: .4; }

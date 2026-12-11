@@ -2,7 +2,7 @@
 // @name         FC Price Watch
 // @namespace    local.fc.price-watch
 // @author       Altenarista
-// @version      3.8.10
+// @version      3.8.11
 // @description  FC Price Watch met FUT.GG-PC-prijzen, PC-instapdoel, duidelijke zoekwaarschuwingen, handmatige live EA-BIN-scan met conservatieve limieten, stock-lijsten en QR-overdracht naar je telefoon.
 // @match        https://www.ea.com/*ultimate-team/web-app*
 // @match        https://www.easports.com/*ultimate-team/web-app*
@@ -4628,6 +4628,10 @@ function priceWatchMain(SCRIPT_VERSION) {
     const left = secondsLeft(auctionEndAt(auction));
     const highest = auction.bidState === "highest";
     if (state === "closed" || state === "expired" || state === "inactive") {
+      if (highest && current && info.list && info.list.massBid && info.list.massBid.totw) {
+        return { kind: "won", text: L(`🏆 gewonnen voor ${priceFormat.format(current)} · 📦 houden tot ${priceFormat.format(TOTW_SELL_TARGET)}+ (= ${formatSigned(flipNet(TOTW_SELL_TARGET, current))})`,
+          `🏆 won for ${priceFormat.format(current)} · 📦 hold until ${priceFormat.format(TOTW_SELL_TARGET)}+ (= ${formatSigned(flipNet(TOTW_SELL_TARGET, current))})`) };
+      }
       return highest && current
         ? { kind: "won", text: massBidHold(info, current)
           ? L(`🏆 gewonnen voor ${priceFormat.format(current)} · 📦 houden (fodder ≥${MASS_BID_HOLD_PCT}% onder ${priceFormat.format(info.sell)})`, `🏆 won for ${priceFormat.format(current)} · 📦 keep (fodder ≥${MASS_BID_HOLD_PCT}% below ${priceFormat.format(info.sell)})`)
@@ -13901,6 +13905,29 @@ function priceWatchMain(SCRIPT_VERSION) {
     return show;
   }
 
+  // 📦 TOTW stock: every Team of the Week card from FUT.GG (rarity 3, 30 per page), cached 6 h. Prices come
+  // from the FUT.GG price feed the app already has. Only FUT.GG, never FUTBIN or the EA market.
+  const TOTW_KEY = "pt_totw_v1"; // { at, cards: [{ id, name, r }] }
+  const TOTW_FRESH_MS = 6 * 60 * 60 * 1000;
+  const TOTW_SELL_TARGET = 15000; // tip: 15K+ once 83x10 SBCs come
+  async function loadTotwCards(force) {
+    let cached = null;
+    try { cached = JSON.parse(localStorage.getItem(TOTW_KEY) || "null"); } catch (_) { cached = null; }
+    if (!force && cached && Date.now() - cached.at < TOTW_FRESH_MS && cached.cards.length) return cached.cards;
+    const cards = [];
+    for (let page = 1; page <= 20; page++) {
+      if (page > 1) await new Promise(resolve => window.setTimeout(resolve, 500 + Math.random() * 400));
+      const data = await futggRequestJson(`https://www.fut.gg/api/fut/players/v2/27/?rarity_id=3&page=${page}`);
+      (data && Array.isArray(data.data) ? data.data : []).forEach(card => {
+        if (card && card.eaId && card.rarityEaId === 3) cards.push({ id: Number(card.eaId), name: String(card.commonName || card.lastName || card.cardName || ""), r: Number(card.overall) || 0 });
+      });
+      if (!data || !data.next) break;
+    }
+    if (!cards.length) { if (cached && cached.cards.length) return cached.cards; throw new Error(L("FUT.GG gaf geen TOTW-kaarten", "FUT.GG returned no TOTW cards")); }
+    try { localStorage.setItem(TOTW_KEY, JSON.stringify({ at: Date.now(), cards })); } catch (_) { /* this session only */ }
+    return cards;
+  }
+
   // --- Stock UI inside the Price Watch page -------------------------------------
 
   // "🎯 Biedlijst maken": cards with demand that hold value (tip: up to ~1000c), most expensive first,
@@ -13931,6 +13958,54 @@ function priceWatchMain(SCRIPT_VERSION) {
     const makeFodder = el("button", "pt-watch-refresh", "Fodder");
     makeFodder.type = "button";
     makeFodder.title = L("Per rating (van–tot) de fodderspelers van het Fodder-scherm (doel × 1,1, anders de goedkoopste); Aantal = max per rating. Prijsrange telt hier niet.", "Per rating (from–to) the fodder players from the Fodder screen (target × 1.1, otherwise the cheapest); Count = max per rating. Price range doesn't apply here.");
+    const makeTotw = el("button", "pt-watch-refresh", "📦 TOTW");
+    makeTotw.type = "button";
+    makeTotw.title = L(`Club-stock TOTW's: de goedkoopste Team of the Week-kaarten binnen je rating (van–tot, tip: 82–83), goedkoopste eerst; Aantal = hoeveel. Max bod = FUT.GG-prijs − %. Gewonnen = houden tot ${priceFormat.format(TOTW_SELL_TARGET)}+ (83x10-SBC's). Prijsrange telt hier niet.`,
+      `Club-stock TOTWs: the cheapest Team of the Week cards within your rating (from–to, tip: 82–83), cheapest first; Count = how many. Max bid = FUT.GG price − %. Won = hold until ${priceFormat.format(TOTW_SELL_TARGET)}+ (83x10 SBCs). Price range doesn't apply here.`);
+    makeTotw.addEventListener("click", async () => {
+      const num = input => Number(String(input.value).replace(/\D/g, "")) || 0;
+      const rLow = Math.max(45, Math.min(num(ratingFrom.input), num(ratingTo.input)));
+      const rHigh = Math.min(99, Math.max(num(ratingFrom.input), num(ratingTo.input)));
+      const size = Math.max(1, Math.min(60, num(count.input) || 15));
+      makeTotw.disabled = true;
+      let cards = [];
+      try {
+        cards = await loadTotwCards(false);
+      } catch (error) {
+        showToast(L(`TOTW-lijst ophalen mislukt: ${error.message}`, `Fetching the TOTW list failed: ${error.message}`), false);
+        return;
+      } finally {
+        makeTotw.disabled = false;
+      }
+      const picks = cards
+        .filter(card => card.r >= rLow && card.r <= rHigh)
+        .map(card => ({ card, price: (geniePrice(card.id) || {}).price || 0 }))
+        .filter(item => item.price > 0)
+        .sort((a, b) => a.price - b.price || b.card.r - a.card.r)
+        .slice(0, size);
+      if (!picks.length) {
+        showToast(L(`Geen TOTW's met prijs gevonden voor rating ${rLow}–${rHigh}.`, `No priced TOTWs found for rating ${rLow}–${rHigh}.`), false);
+        return;
+      }
+      const percentage = Number(String(pct.input.value).replace(",", "."));
+      getStock().unshift({
+        id: `mb${Date.now()}`,
+        type: "players",
+        mode: "bid",
+        massBid: { pct: percentage > 0 && percentage < 90 ? percentage : MASS_BID_DEFAULT_PCT, totw: true },
+        name: L(`📦 TOTW-stock ${rLow === rHigh ? rLow : `${rLow}–${rHigh}`} · vanaf ${priceFormat.format(picks[0].price)}`, `📦 TOTW stock ${rLow === rHigh ? rLow : `${rLow}–${rHigh}`} · from ${priceFormat.format(picks[0].price)}`),
+        createdAt: Date.now(),
+        profit: null,
+        windows: [],
+        players: picks.map(item => ({ definitionId: item.card.id, name: `${item.card.name} ${item.card.r} TOTW`, rating: item.card.r, special: true, rarity: 3 })),
+        done: {}
+      });
+      saveStock();
+      panel.style.display = "none";
+      showToast(L(`📦 TOTW-stock gemaakt met ${picks.length} kaarten (${priceFormat.format(picks[0].price)}–${priceFormat.format(picks[picks.length - 1].price)}). Start hem met ▶ Start.`,
+        `📦 TOTW stock created with ${picks.length} cards (${priceFormat.format(picks[0].price)}–${priceFormat.format(picks[picks.length - 1].price)}). Start it with ▶ Start.`), true);
+      onCreated();
+    });
     const note = el("div", "pt-watch-status",
       L("Kaarten uit packs met vraag (SBC/meta), duurste eerst. Check zelf de BIN op de markt (vul hem in de run-balk in) en haal kaarten weg die niet lopen. Zoeken, bieden en listen doe je zelf.", "Cards from packs with demand (SBC/meta), most expensive first. Check the BIN on the market yourself (enter it in the run bar) and remove cards that don't sell. You search, bid and list yourself."));
     make.addEventListener("click", () => {
@@ -14015,7 +14090,7 @@ function priceWatchMain(SCRIPT_VERSION) {
     sellAllBox.title = L("Aan: elke gewonnen kaart direct verkopen. Uit: fodder die je ≥10% onder de prijs wint → 📦 houden.", "On: sell every won card instantly. Off: fodder won ≥10% under the price → 📦 keep.");
     sellAllBox.append(sellAll, document.createTextNode(L(" Alles direct verkopen", " Sell everything instantly")));
     const row = el("div", "pt-stock-list-buttons");
-    row.append(ratingFrom.box, ratingTo.box, priceFrom.box, priceTo.box, count.box, pct.box, sellAllBox, make, makeFodder);
+    row.append(ratingFrom.box, ratingTo.box, priceFrom.box, priceTo.box, count.box, pct.box, sellAllBox, make, makeFodder, makeTotw);
     panel.append(row, note);
     return panel;
   }

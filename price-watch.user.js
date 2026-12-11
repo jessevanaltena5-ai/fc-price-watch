@@ -2,7 +2,7 @@
 // @name         FC Price Watch
 // @namespace    local.fc.price-watch
 // @author       Altenarista
-// @version      3.8.6
+// @version      3.8.9
 // @description  FC Price Watch met FUT.GG-PC-prijzen, PC-instapdoel, duidelijke zoekwaarschuwingen, handmatige live EA-BIN-scan met conservatieve limieten, stock-lijsten en QR-overdracht naar je telefoon.
 // @match        https://www.ea.com/*ultimate-team/web-app*
 // @match        https://www.easports.com/*ultimate-team/web-app*
@@ -607,7 +607,9 @@ function priceWatchMain(SCRIPT_VERSION) {
         settled = true;
         cleanup();
         if (!data.ok) return reject(new Error(data.error || L("Onbekende fout bij FUT.GG-aanvraag", "Unknown error in FUT.GG request")));
-        if (data.status < 200 || data.status >= 300) return reject(new Error(L(`HTTP ${data.status} bij FUT.GG`, `HTTP ${data.status} from FUT.GG`)));
+        // Name the real site (this bridge also fetches FUTBIN, fodder.gg, ...): "403 at FUT.GG" was misleading.
+        const site = (() => { try { const host = new URL(url, location.href).hostname.replace(/^www\./, ""); return /futbin/i.test(host) ? "FUTBIN" : /fut\.gg/i.test(host) ? "FUT.GG" : host; } catch (_) { return "FUT.GG"; } })();
+        if (data.status < 200 || data.status >= 300) return reject(new Error(L(`HTTP ${data.status} bij ${site}`, `HTTP ${data.status} from ${site}`)));
         if (raw) return resolve(String(data.responseText || ""));
         try { resolve(JSON.parse(data.responseText)); }
         catch (error) { reject(new Error(L(`Ongeldige FUT.GG JSON: ${error.message}`, `Invalid FUT.GG JSON: ${error.message}`))); }
@@ -4399,7 +4401,9 @@ function priceWatchMain(SCRIPT_VERSION) {
     const ordered = running ? [running, ...lists.filter(list => list !== running)] : lists;
     const ids = new Set([id, item.resourceId].filter(Boolean));
     const holo = itemIsHolo(item);
+    const skipHolo = holo && userPlatform() === "pc"; // PC: holo's skipped, except your own ✨ holo-only lists
     for (const list of ordered) {
+      if (skipHolo && !list.holo) continue;
       // A holo and the normal card can share an id: never give one the other's max (holo-only lists excepted).
       const player = list.players.find(entry => ids.has(entry.definitionId) && (list.holo || !!entry.holo === holo));
       if (!player) continue;
@@ -4451,6 +4455,7 @@ function priceWatchMain(SCRIPT_VERSION) {
     if (!state || state.mode === "bin") return null;
     const rating = Number(item.rating) || 0;
     if (Number(item.rareflag) > 1) return null; // specials are not fodder
+    if (itemIsHolo(item) && userPlatform() === "pc") return null; // PC: holo's skipped
     const max = Number((state.targets[rating] || {}).max) || 0;
     if (!(max > 0)) return null;
     try {
@@ -9875,6 +9880,7 @@ function priceWatchMain(SCRIPT_VERSION) {
   function flipRows(data, state) {
     const cards = data ? data[state.platform] || [] : [];
     return cards
+      .filter(item => !(item.holo && state.platform === "pc")) // PC: holo's skipped completely (user, 11 Dec 2026)
       .map(item => fodderNow(item, state.platform))
       .map(item => ({ card: item, calc: flipCalc(item, state.platform) }))
       .filter(row => !state.maxPrice || row.card.now <= state.maxPrice)
@@ -10524,8 +10530,31 @@ function priceWatchMain(SCRIPT_VERSION) {
   function futbinStore(key) {
     if (!futbinCache[key]) {
       try { futbinCache[key] = JSON.parse(localStorage.getItem(key) || "{}") || {}; } catch (_) { futbinCache[key] = {}; }
+      // 3.8.8: keep the v1 FUTBIN pages (3.8.6 threw them away; re-searching every card got the IP blocked).
+      // FUTBIN gives a holo its own id, so v1 was right, except an id that fodder.gg lists as holo: searched again.
+      if (key === FUTBIN_IDS_KEY && !Object.keys(futbinCache[key]).length) {
+        try {
+          const old = JSON.parse(localStorage.getItem("pt_futbin_ids_v1") || "null");
+          if (old && typeof old === "object") {
+            const holo = flipHoloIds();
+            Object.keys(old).forEach(id => { if (!holo.has(Number(id))) futbinCache[key][id] = old[id]; });
+            localStorage.setItem(key, JSON.stringify(futbinCache[key]));
+          }
+        } catch (_) { /* search again */ }
+      }
     }
     return futbinCache[key];
+  }
+  // Ids that fodder.gg lists as a holo card: for these an old check (without version) is not trusted.
+  let flipHoloCache = { data: undefined, ids: new Set() };
+  function flipHoloIds() {
+    const data = typeof flipData === "undefined" ? null : flipData;
+    if (flipHoloCache.data !== data) {
+      const ids = new Set();
+      if (data) ["pc", "console"].forEach(platform => (data[platform] || []).forEach(card => { if (card && card.holo) ids.add(Number(card.id)); }));
+      flipHoloCache = { data, ids };
+    }
+    return flipHoloCache.ids;
   }
   // Browser storage is ~5 MB for all of ea.com (EA's own data included). When it is full, older checks
   // are made smaller (no table / 72 h detail) and expired ones dropped, then saved again; never silently lost.
@@ -10551,7 +10580,10 @@ function priceWatchMain(SCRIPT_VERSION) {
     const entry = futbinStore(FUTBIN_SALES_KEY)[`${fbIdKey(card)}|${futbinPlatform(platform)}`];
     if (!entry || !(Date.now() - entry.fetchedAt < FUTBIN_FRESH_MS)) return null;
     // Only a check that says which version it was (holo or not) and, when known, the same rating.
-    if (entry.h !== (card.holo ? 1 : 0)) return null;
+    // A check from before 3.8.6 (no version, also via the relay): fine for a normal card, unless fodder.gg
+    // lists this id as holo too. A holo always needs its own check.
+    const h = entry.h != null ? entry.h : (flipHoloIds().has(Number(card.id)) ? -1 : 0);
+    if (h !== (card.holo ? 1 : 0)) return null;
     if (entry.r && card.rating && entry.r !== card.rating) return null;
     return entry;
   }
@@ -12126,7 +12158,7 @@ function priceWatchMain(SCRIPT_VERSION) {
   const futbinPerCardMs = () => futbinGap + 100;
   async function futbinCheckCards(cards, platform, quiet, options = {}) {
     if (futbinState.busy) return { done: 0, error: "", busy: true };
-    if (!quiet) futbinAutoPause = 0; // checking by hand = you want FUTBIN now: the auto pause ends too
+    if (!quiet) { futbinAutoPause = 0; try { localStorage.removeItem(FUTBIN_PAUSE_KEY); } catch (_) { /* fine */ } } // checking by hand = you want FUTBIN now: the auto pause ends too
     // options.force: 🔁 recheck, also cards that were checked a moment ago.
     const todo = (options.force ? cards : cards.filter(card => futbinNeedsCheck(card, platform))).slice(0, options.max || FUTBIN_BATCH_MAX);
     if (!todo.length) {
@@ -12171,7 +12203,7 @@ function priceWatchMain(SCRIPT_VERSION) {
     if (futbinAutoWaiting.size) {
       const source = [...futbinAutoWaiting][0];
       futbinAutoWaiting.delete(source);
-      window.setTimeout(() => futbinAutoTop(source).catch(error => console.warn(L("Price Watch: FUTBIN auto-check mislukt.", "Price Watch: FUTBIN auto-check failed."), error)), 3000);
+      window.setTimeout(() => futbinAutoTop(source).catch(error => console.warn(L("Price Watch: FUTBIN auto-check mislukt.", "Price Watch: FUTBIN auto-check failed."), error)), futbinState.done >= 20 ? FUTBIN_ROUND_REST_MS : 3000);
     }
     return { done: futbinState.done, error: futbinState.error };
   }
@@ -12186,7 +12218,10 @@ function priceWatchMain(SCRIPT_VERSION) {
   // order: turning first (what you can act on), then dips without a label, still-falling cards last.
   const MOMENTUM_AUTO_TOP = 80;
   const MOMENTUM_AUTO_ORDER = { turning: 0, none: 1, falling: 2 };
-  let futbinAutoPause = 0;
+  // Kept over a page reload: otherwise a reload during an IP block starts the auto checks again at once.
+  const FUTBIN_PAUSE_KEY = "pt_futbin_pause_v1";
+  let futbinAutoPause = Number(localStorage.getItem(FUTBIN_PAUSE_KEY)) || 0;
+  const FUTBIN_ROUND_REST_MS = 2 * 60 * 1000;
   const futbinAutoWaiting = new Set(); // sources of auto rounds that wait for the running round
   async function futbinAutoTop(source) {
     const state = getFlip();
@@ -12226,15 +12261,20 @@ function priceWatchMain(SCRIPT_VERSION) {
     // else (time-out, network) 10 minutes. Clicking 📊 yourself ends the pause.
     if (result && result.error) {
       const blocked = futbinBlocked(result.error); // the pace itself is already slower (futbinPaceBlocked)
-      futbinAutoPause = Date.now() + (blocked ? [5, 20, 60][Math.min(futbinBlocks, 3) - 1] : 10) * 60 * 1000;
+      // 403 = FUTBIN blocks your IP ("Your client does not have permission"), also in your own browser.
+      // Trying again soon only makes it last longer: auto checks rest 3 hours (user, 11 Dec 2026).
+      const ipBlock = /HTTP 403/.test(result.error);
+      futbinAutoPause = Date.now() + (ipBlock ? 180 : blocked ? [5, 20, 60][Math.min(futbinBlocks, 3) - 1] : 10) * 60 * 1000;
+      try { localStorage.setItem(FUTBIN_PAUSE_KEY, String(futbinAutoPause)); } catch (_) { /* this session only */ }
       showToast(ft("fbAutoPaused", { time: formatTime(futbinAutoPause) }), false);
       listeners.forEach(listener => listener());
       return;
     }
     // A full round and more cards due: go on right away instead of waiting for the next list fetch
     // (10-15 min), until every card of the list has a fresh check.
+    // 2 min rest between full rounds: a big catch-up (e.g. after 3.8.6 reset every check) got the IP blocked.
     if (result && result.done >= max) {
-      window.setTimeout(() => futbinAutoTop(source).catch(error => console.warn(L("Price Watch: FUTBIN auto-check mislukt.", "Price Watch: FUTBIN auto-check failed."), error)), 3000);
+      window.setTimeout(() => futbinAutoTop(source).catch(error => console.warn(L("Price Watch: FUTBIN auto-check mislukt.", "Price Watch: FUTBIN auto-check failed."), error)), FUTBIN_ROUND_REST_MS);
     }
   }
 

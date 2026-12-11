@@ -2,7 +2,7 @@
 // @name         FC Price Watch
 // @namespace    local.fc.price-watch
 // @author       Altenarista
-// @version      3.8.2
+// @version      3.8.3
 // @description  FC Price Watch met FUT.GG-PC-prijzen, PC-instapdoel, duidelijke zoekwaarschuwingen, handmatige live EA-BIN-scan met conservatieve limieten, stock-lijsten en QR-overdracht naar je telefoon.
 // @match        https://www.ea.com/*ultimate-team/web-app*
 // @match        https://www.easports.com/*ultimate-team/web-app*
@@ -4980,7 +4980,72 @@ function priceWatchMain(SCRIPT_VERSION) {
   // phone: a chip at the top, tap it to open the list.
   let watchedPanel = null;
   const shortK = value => (value >= 1000 ? `${+(value / 1000).toFixed(value >= 10000 ? 0 : 1)}K` : String(value || ""));
-  let watchedPanelOpen = false;
+  // Drag the 👀 head to move the list (place is remembered); a tap without moving folds it open/shut.
+  // No place saved yet: right next to EA's list, left of it.
+  const WATCHED_POS_KEY = "pt_watched_pos_v1";
+  let watchedPos = (() => { try { return JSON.parse(localStorage.getItem(WATCHED_POS_KEY) || "null"); } catch (_) { return null; } })();
+  let watchedPanelOpen = window.innerWidth >= 1100;
+  function placeWatchedPanel(anchorRow) {
+    const panel = watchedPanel;
+    const width = panel.offsetWidth || 240;
+    let x;
+    let y;
+    if (watchedPos) {
+      x = watchedPos.x;
+      y = watchedPos.y;
+    } else if (anchorRow && window.innerWidth >= 1100) {
+      const list = anchorRow.closest("ul") || anchorRow;
+      const rect = list.getBoundingClientRect();
+      x = rect.left - width - 16;
+      y = rect.top;
+      if (x < 60) x = null; // no room left of the list: top centre
+    }
+    if (x == null) {
+      panel.style.left = "50%";
+      panel.style.top = "64px";
+      panel.style.transform = "translateX(-50%)";
+      return;
+    }
+    x = Math.max(0, Math.min(x, window.innerWidth - width));
+    y = Math.max(0, Math.min(y, window.innerHeight - 40));
+    panel.style.left = `${Math.round(x)}px`;
+    panel.style.top = `${Math.round(y)}px`;
+    panel.style.transform = "none";
+  }
+  function makeWatchedHeadDraggable(head) {
+    let start = null;
+    head.addEventListener("pointerdown", event => {
+      const rect = watchedPanel.getBoundingClientRect();
+      start = { x: event.clientX, y: event.clientY, left: rect.left, top: rect.top, moved: false };
+      try { head.setPointerCapture(event.pointerId); } catch (_) { /* fine */ }
+    });
+    head.addEventListener("pointermove", event => {
+      if (!start) return;
+      const dx = event.clientX - start.x;
+      const dy = event.clientY - start.y;
+      if (!start.moved && Math.abs(dx) + Math.abs(dy) < 6) return;
+      start.moved = true;
+      watchedPos = { x: start.left + dx, y: start.top + dy };
+      placeWatchedPanel(null);
+    });
+    head.addEventListener("pointerup", () => {
+      if (!start) return;
+      const moved = start.moved;
+      start = null;
+      if (moved) {
+        try { localStorage.setItem(WATCHED_POS_KEY, JSON.stringify(watchedPos)); } catch (_) { /* this session only */ }
+        return;
+      }
+      watchedPanelOpen = !watchedPanelOpen;
+      watchedPanel.__ptKey = "";
+      drawWatchedChip();
+    });
+    head.addEventListener("dblclick", () => { // double-click: back to the automatic place
+      watchedPos = null;
+      try { localStorage.removeItem(WATCHED_POS_KEY); } catch (_) { /* fine */ }
+      drawWatchedChip();
+    });
+  }
   function drawWatchedChip() {
     const mine = [...massBidCells].filter(badge => badge.isConnected && badge.__ptState && badge.__ptState.watched && badge.__ptRow.offsetParent);
     if (!mine.length) {
@@ -4991,7 +5056,8 @@ function priceWatchMain(SCRIPT_VERSION) {
       watchedPanel = el("div", "pt-mb-side");
       const head = el("button", "pt-mb-side-head");
       head.type = "button";
-      head.addEventListener("click", () => { watchedPanelOpen = !watchedPanelOpen; watchedPanel.__ptKey = ""; drawWatchedChip(); });
+      head.title = L("Sleep = verplaatsen · tik = in/uitklappen · dubbelklik = terug naar de standaardplek", "Drag = move · tap = fold · double-click = back to the default place");
+      makeWatchedHeadDraggable(head);
       const legend = el("div", "pt-mb-side-legend");
       [["#ff8a80", L("overboden", "outbid")], ["#6be38f", L("bieden", "bid")], ["#7fc8ff", L("jij hoogste", "you're highest")], ["#5b6575", L("te duur", "too dear")], ["#d7dee9", L("geen max", "no max")]]
         .forEach(([color, label]) => { const item = el("span", "", ` ${label}`); const dot = el("b", "", "■"); dot.style.color = color; item.prepend(dot); legend.appendChild(item); });
@@ -5004,12 +5070,13 @@ function priceWatchMain(SCRIPT_VERSION) {
     const alarms = sorted.filter(badge => badge.__ptState.alarm).length;
     const outbid = sorted.filter(badge => badge.__ptState.outbid).length;
     const head = watchedPanel.firstChild;
-    const headText = `👀 ${mine.length}` + (alarms ? ` · ⚠ ${alarms}` : "") + (wide ? "" : watchedPanelOpen ? " ▲" : " ▼");
+    const headText = `⠿ 👀 ${mine.length}` + (alarms ? ` · ⚠ ${alarms}` : "") + (watchedPanelOpen ? " ▲" : " ▼");
     if (head.textContent !== headText) head.textContent = headText;
     watchedPanel.classList.toggle("pt-mb-side-wide", wide);
     watchedPanel.classList.toggle("pt-mb-side-alarm", alarms > 0);
     const list = watchedPanel.lastChild;
-    const open = wide || watchedPanelOpen;
+    const open = watchedPanelOpen;
+    placeWatchedPanel(sorted[0].__ptRow);
     list.style.display = open ? "" : "none";
     list.previousSibling.style.display = open ? "" : "none";
     watchedPanel.style.display = "";
@@ -16544,12 +16611,12 @@ li.pt-mb-alarm.listFUTItem { animation: pt-mb-alarm .8s ease-in-out infinite !im
 li.pt-mb-alarm > .pt-mb-badge, li.pt-mb-alarm > .pt-mb-badge .pt-mb-big { color: #ff8a80; }
 @keyframes pt-mb-alarm { 0%, 100% { box-shadow: inset 6px 0 0 #ffb020, inset 0 0 0 3px #ff5a4e; } 50% { box-shadow: inset 6px 0 0 #ffb020, inset 0 0 0 3px transparent; } }
 .pt-mb-side { position: fixed; top: 64px; left: 50%; transform: translateX(-50%); z-index: 100000; width: min(260px, 92vw); font: 600 12px/1 sans-serif; color: #e8eef7; }
-.pt-mb-side.pt-mb-side-wide { left: 12px; top: 90px; transform: none; width: 240px; }
+.pt-mb-side.pt-mb-side-wide { width: 240px; }
 .pt-mb-side-legend { display: flex; flex-wrap: wrap; gap: 4px 10px; margin-top: 4px; padding: 5px 8px; border-radius: 8px; background: rgba(10, 14, 22, .96); font-size: 11px; line-height: 1.2; color: #c9d4e3; }
 .pt-mb-max, .pt-mb-side-max { color: #6f7d92; font-weight: 600; font-size: 10px; }
 .pt-mb-side-max { width: 34px; flex: none; text-align: right; }
 .pt-mb-side-head { display: block; width: 100%; border: 0; border-radius: 8px; padding: 6px 10px; font: 800 13px/1.2 sans-serif; color: #1a1205;
-  background: #ffb020; box-shadow: 0 3px 10px rgba(0,0,0,.5); cursor: pointer; text-align: center; white-space: nowrap; }
+  background: #ffb020; box-shadow: 0 3px 10px rgba(0,0,0,.5); cursor: grab; text-align: center; white-space: nowrap; touch-action: none; user-select: none; }
 .pt-mb-side-alarm .pt-mb-side-head { background: #ff5a4e; color: #fff; animation: pt-mb-pulse 1s ease-in-out infinite; }
 .pt-mb-side-list { margin-top: 4px; max-height: 75vh; overflow-y: auto; display: flex; flex-direction: column; gap: 2px; padding: 4px; border-radius: 8px;
   background: rgba(10, 14, 22, .96); box-shadow: 0 4px 14px rgba(0,0,0,.5); }

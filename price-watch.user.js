@@ -2,7 +2,7 @@
 // @name         FC Price Watch
 // @namespace    local.fc.price-watch
 // @author       Altenarista
-// @version      3.8.3
+// @version      3.8.4
 // @description  FC Price Watch met FUT.GG-PC-prijzen, PC-instapdoel, duidelijke zoekwaarschuwingen, handmatige live EA-BIN-scan met conservatieve limieten, stock-lijsten en QR-overdracht naar je telefoon.
 // @match        https://www.ea.com/*ultimate-team/web-app*
 // @match        https://www.easports.com/*ultimate-team/web-app*
@@ -5012,6 +5012,51 @@ function priceWatchMain(SCRIPT_VERSION) {
     panel.style.top = `${Math.round(y)}px`;
     panel.style.transform = "none";
   }
+  // ◢ grip bottom-right: drag to make the list wider / taller (remembered). Pointer events: works on a phone too.
+  const WATCHED_SIZE_KEY = "pt_watched_size_v1";
+  let watchedSize = (() => { try { return JSON.parse(localStorage.getItem(WATCHED_SIZE_KEY) || "null"); } catch (_) { return null; } })();
+  function sizeWatchedPanel() {
+    const list = watchedPanel.querySelector(".pt-mb-side-list");
+    if (watchedSize) {
+      watchedPanel.style.width = `${Math.round(watchedSize.w)}px`;
+      watchedPanel.style.fontSize = `${Math.max(9, Math.min(28, 12 * watchedSize.w / 240)).toFixed(1)}px`;
+      list.style.maxHeight = "none";
+      list.style.height = `${Math.round(watchedSize.h)}px`;
+    } else {
+      watchedPanel.style.width = "";
+      watchedPanel.style.fontSize = "";
+      list.style.maxHeight = "";
+      list.style.height = "";
+    }
+  }
+  function makeWatchedGrip(grip) {
+    let start = null;
+    grip.addEventListener("pointerdown", event => {
+      event.preventDefault();
+      event.stopPropagation();
+      const list = watchedPanel.querySelector(".pt-mb-side-list");
+      start = { x: event.clientX, y: event.clientY, w: watchedPanel.offsetWidth, h: list.offsetHeight };
+      try { grip.setPointerCapture(event.pointerId); } catch (_) { /* fine */ }
+    });
+    grip.addEventListener("pointermove", event => {
+      if (!start) return;
+      watchedSize = {
+        w: Math.max(160, Math.min(window.innerWidth - 8, start.w + event.clientX - start.x)),
+        h: Math.max(60, Math.min(window.innerHeight - 80, start.h + event.clientY - start.y))
+      };
+      sizeWatchedPanel();
+    });
+    grip.addEventListener("pointerup", () => {
+      if (!start) return;
+      start = null;
+      try { localStorage.setItem(WATCHED_SIZE_KEY, JSON.stringify(watchedSize)); } catch (_) { /* this session only */ }
+    });
+    grip.addEventListener("dblclick", () => { // back to the standard size
+      watchedSize = null;
+      try { localStorage.removeItem(WATCHED_SIZE_KEY); } catch (_) { /* fine */ }
+      sizeWatchedPanel();
+    });
+  }
   function makeWatchedHeadDraggable(head) {
     let start = null;
     head.addEventListener("pointerdown", event => {
@@ -5062,8 +5107,12 @@ function priceWatchMain(SCRIPT_VERSION) {
       [["#ff8a80", L("overboden", "outbid")], ["#6be38f", L("bieden", "bid")], ["#7fc8ff", L("jij hoogste", "you're highest")], ["#5b6575", L("te duur", "too dear")], ["#d7dee9", L("geen max", "no max")]]
         .forEach(([color, label]) => { const item = el("span", "", ` ${label}`); const dot = el("b", "", "■"); dot.style.color = color; item.prepend(dot); legend.appendChild(item); });
       legend.appendChild(el("span", "pt-mb-max", L("/8.5K = je max", "/8.5K = your max")));
-      watchedPanel.append(head, legend, el("div", "pt-mb-side-list"));
+      const grip = el("div", "pt-mb-side-grip", "◢");
+      grip.title = L("Sleep = groter/kleiner · dubbelklik = standaardmaat", "Drag = resize · double-click = standard size");
+      makeWatchedGrip(grip);
+      watchedPanel.append(head, legend, el("div", "pt-mb-side-list"), grip);
       document.body.appendChild(watchedPanel);
+      sizeWatchedPanel();
     }
     const wide = window.innerWidth >= 1100;
     const sorted = mine.slice().sort((a, b) => (b.__ptState.alarm - a.__ptState.alarm) || ((a.__ptState.left ?? 1e9) - (b.__ptState.left ?? 1e9)));
@@ -5074,11 +5123,12 @@ function priceWatchMain(SCRIPT_VERSION) {
     if (head.textContent !== headText) head.textContent = headText;
     watchedPanel.classList.toggle("pt-mb-side-wide", wide);
     watchedPanel.classList.toggle("pt-mb-side-alarm", alarms > 0);
-    const list = watchedPanel.lastChild;
+    const list = watchedPanel.querySelector(".pt-mb-side-list");
     const open = watchedPanelOpen;
     placeWatchedPanel(sorted[0].__ptRow);
     list.style.display = open ? "" : "none";
-    list.previousSibling.style.display = open ? "" : "none";
+    watchedPanel.querySelector(".pt-mb-side-legend").style.display = open ? "" : "none";
+    watchedPanel.querySelector(".pt-mb-side-grip").style.display = open ? "" : "none";
     watchedPanel.style.display = "";
     if (!open) return;
     const lines = sorted.map(badge => {
@@ -16610,21 +16660,25 @@ li.pt-mb-mine.listFUTItem { box-shadow: inset 6px 0 0 #ffb020 !important; }
 li.pt-mb-alarm.listFUTItem { animation: pt-mb-alarm .8s ease-in-out infinite !important; }
 li.pt-mb-alarm > .pt-mb-badge, li.pt-mb-alarm > .pt-mb-badge .pt-mb-big { color: #ff8a80; }
 @keyframes pt-mb-alarm { 0%, 100% { box-shadow: inset 6px 0 0 #ffb020, inset 0 0 0 3px #ff5a4e; } 50% { box-shadow: inset 6px 0 0 #ffb020, inset 0 0 0 3px transparent; } }
-.pt-mb-side { position: fixed; top: 64px; left: 50%; transform: translateX(-50%); z-index: 100000; width: min(260px, 92vw); font: 600 12px/1 sans-serif; color: #e8eef7; }
+.pt-mb-side { position: fixed; top: 64px; left: 50%; transform: translateX(-50%); z-index: 100000; width: min(260px, 92vw); font-family: sans-serif; font-weight: 600; font-size: 12px; line-height: 1; color: #e8eef7; }
 .pt-mb-side.pt-mb-side-wide { width: 240px; }
-.pt-mb-side-legend { display: flex; flex-wrap: wrap; gap: 4px 10px; margin-top: 4px; padding: 5px 8px; border-radius: 8px; background: rgba(10, 14, 22, .96); font-size: 11px; line-height: 1.2; color: #c9d4e3; }
-.pt-mb-max, .pt-mb-side-max { color: #6f7d92; font-weight: 600; font-size: 10px; }
-.pt-mb-side-max { width: 34px; flex: none; text-align: right; }
-.pt-mb-side-head { display: block; width: 100%; border: 0; border-radius: 8px; padding: 6px 10px; font: 800 13px/1.2 sans-serif; color: #1a1205;
+.pt-mb-side-grip { position: absolute; right: 0; bottom: 0; width: 18px; height: 18px; display: flex; align-items: flex-end; justify-content: flex-end;
+  font-size: 12px; line-height: 1; color: #8a94a6; cursor: nwse-resize; touch-action: none; user-select: none; padding: 2px; box-sizing: border-box; }
+.pt-mb-side-grip:hover { color: #ffb020; }
+.pt-mb-side-legend { display: flex; flex-wrap: wrap; gap: .35em .8em; margin-top: .35em; padding: .45em .7em; border-radius: .65em; background: rgba(10, 14, 22, .96); font-size: .92em; line-height: 1.2; color: #c9d4e3; }
+.pt-mb-max { color: #6f7d92; font-weight: 600; font-size: 10px; }
+.pt-mb-side .pt-mb-max, .pt-mb-side-max { color: #6f7d92; font-weight: 600; font-size: .85em; }
+.pt-mb-side-max { width: 3.3em; flex: none; text-align: right; }
+.pt-mb-side-head { display: block; width: 100%; border: 0; border-radius: .65em; padding: .5em .8em; font: 800 1.08em/1.2 sans-serif; color: #1a1205;
   background: #ffb020; box-shadow: 0 3px 10px rgba(0,0,0,.5); cursor: grab; text-align: center; white-space: nowrap; touch-action: none; user-select: none; }
 .pt-mb-side-alarm .pt-mb-side-head { background: #ff5a4e; color: #fff; animation: pt-mb-pulse 1s ease-in-out infinite; }
-.pt-mb-side-list { margin-top: 4px; max-height: 75vh; overflow-y: auto; display: flex; flex-direction: column; gap: 2px; padding: 4px; border-radius: 8px;
+.pt-mb-side-list { margin-top: .35em; max-height: 75vh; overflow-y: auto; display: flex; flex-direction: column; gap: .17em; padding: .35em; border-radius: .65em;
   background: rgba(10, 14, 22, .96); box-shadow: 0 4px 14px rgba(0,0,0,.5); }
-.pt-mb-side-row { display: flex; align-items: center; gap: 6px; width: 100%; height: 20px; flex: none; box-sizing: border-box; text-align: left; border: 0;
-  border-left: 3px solid #ffb020; border-radius: 3px; padding: 0 6px; background: #1a2230; color: inherit; font: inherit; cursor: pointer; }
+.pt-mb-side-row { display: flex; align-items: center; gap: .5em; width: 100%; height: 1.7em; flex: none; box-sizing: border-box; text-align: left; border: 0;
+  border-left: .25em solid #ffb020; border-radius: .25em; padding: 0 .5em; background: #1a2230; color: inherit; font: inherit; cursor: pointer; }
 .pt-mb-side-row:hover { background: #26324a; }
 .pt-mb-side-sel { outline: 1px solid #fff; }
-.pt-mb-side-time { width: 32px; flex: none; color: #ffd76a; font-weight: 700; font-variant-numeric: tabular-nums; }
+.pt-mb-side-time { width: 2.7em; flex: none; color: #ffd76a; font-weight: 700; font-variant-numeric: tabular-nums; }
 .pt-mb-side-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pt-mb-side-status { flex: none; font-weight: 800; color: #6be38f; }
 .pt-mb-side-highest { border-left-color: #7fc8ff; } .pt-mb-side-highest .pt-mb-side-status { color: #7fc8ff; }

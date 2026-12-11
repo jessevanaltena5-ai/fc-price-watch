@@ -2,7 +2,7 @@
 // @name         FC Price Watch
 // @namespace    local.fc.price-watch
 // @author       Altenarista
-// @version      3.8.12
+// @version      3.8.13
 // @description  FC Price Watch met FUT.GG-PC-prijzen, PC-instapdoel, duidelijke zoekwaarschuwingen, handmatige live EA-BIN-scan met conservatieve limieten, stock-lijsten en QR-overdracht naar je telefoon.
 // @match        https://www.ea.com/*ultimate-team/web-app*
 // @match        https://www.easports.com/*ultimate-team/web-app*
@@ -12059,6 +12059,14 @@ function priceWatchMain(SCRIPT_VERSION) {
   let futbinFloor = 0;
   let futbinFloorAt = 0;
   const futbinGapMin = () => Math.max(FUTBIN_GAP_MIN, Date.now() - futbinFloorAt < 24 * 3600000 ? futbinFloor : 0);
+  // 3.8.13: once back to the normal pace. The blocks caused by 3.8.6 had made it 2-8× slower (for 24 h+).
+  // Only the pace is reset; checks and FUTBIN pages stay.
+  try {
+    if (!localStorage.getItem("pt_futbin_pace_reset_3813")) {
+      localStorage.removeItem(FUTBIN_PACE_KEY);
+      localStorage.setItem("pt_futbin_pace_reset_3813", "1");
+    }
+  } catch (_) { /* keep the pace */ }
   try {
     const pace = JSON.parse(localStorage.getItem(FUTBIN_PACE_KEY) || "null") || {};
     if (pace.floor > 0 && pace.floorAt > 0) { futbinFloor = Math.min(FUTBIN_GAP_MAX, pace.floor); futbinFloorAt = pace.floorAt; }
@@ -12187,7 +12195,7 @@ function priceWatchMain(SCRIPT_VERSION) {
   // Kept over a page reload: otherwise a reload during an IP block starts the auto checks again at once.
   const FUTBIN_PAUSE_KEY = "pt_futbin_pause_v1";
   let futbinAutoPause = Number(localStorage.getItem(FUTBIN_PAUSE_KEY)) || 0;
-  const FUTBIN_ROUND_REST_MS = 2 * 60 * 1000;
+  const FUTBIN_ROUND_REST_MS = 3000; // 3.8.13: back to 3 s (the 2 min of 3.8.8 made a full round 13 min slower)
   const futbinAutoWaiting = new Set(); // sources of auto rounds that wait for the running round
   async function futbinAutoTop(source) {
     const state = getFlip();
@@ -13966,7 +13974,7 @@ function priceWatchMain(SCRIPT_VERSION) {
       const num = input => Number(String(input.value).replace(/\D/g, "")) || 0;
       const rLow = Math.max(45, Math.min(num(ratingFrom.input), num(ratingTo.input)));
       const rHigh = Math.min(99, Math.max(num(ratingFrom.input), num(ratingTo.input)));
-      const size = Math.max(1, Math.min(60, num(count.input) || 15));
+      const size = Math.max(1, Math.min(300, num(count.input) || 15)); // TOTW: up to every card (~300), not 60
       makeTotw.disabled = true;
       makeTotw.textContent = L("⏳ TOTW's ophalen…", "⏳ Fetching TOTWs…");
       let cards = [];

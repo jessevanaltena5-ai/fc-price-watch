@@ -2,7 +2,7 @@
 // @name         FC Price Watch
 // @namespace    local.fc.price-watch
 // @author       Altenarista
-// @version      3.8.11
+// @version      3.8.12
 // @description  FC Price Watch met FUT.GG-PC-prijzen, PC-instapdoel, duidelijke zoekwaarschuwingen, handmatige live EA-BIN-scan met conservatieve limieten, stock-lijsten en QR-overdracht naar je telefoon.
 // @match        https://www.ea.com/*ultimate-team/web-app*
 // @match        https://www.easports.com/*ultimate-team/web-app*
@@ -13968,6 +13968,7 @@ function priceWatchMain(SCRIPT_VERSION) {
       const rHigh = Math.min(99, Math.max(num(ratingFrom.input), num(ratingTo.input)));
       const size = Math.max(1, Math.min(60, num(count.input) || 15));
       makeTotw.disabled = true;
+      makeTotw.textContent = L("⏳ TOTW's ophalen…", "⏳ Fetching TOTWs…");
       let cards = [];
       try {
         cards = await loadTotwCards(false);
@@ -13976,6 +13977,7 @@ function priceWatchMain(SCRIPT_VERSION) {
         return;
       } finally {
         makeTotw.disabled = false;
+        makeTotw.textContent = "📦 TOTW";
       }
       const picks = cards
         .filter(card => card.r >= rLow && card.r <= rHigh)
@@ -18380,7 +18382,8 @@ try {
     let parsed;
     try { parsed = new URL(request.url); } catch (_) { reply({ ok: false, error: L("Ongeldige FUT.GG URL", "Invalid FUT.GG URL") }); return; }
     const cheapestApi = parsed.hostname === "www.fut.gg" && (parsed.pathname.startsWith("/api/fut/market/27/cheapest-by-rating/") ||
-      /^\/api\/fut\/players\/v2\/momentum\/(6|12|24)\/$/.test(parsed.pathname)); // + Momentum Trends (Flip source)
+      /^\/api\/fut\/players\/v2\/momentum\/(6|12|24)\/$/.test(parsed.pathname) || // + Momentum Trends (Flip source)
+      (parsed.pathname === "/api/fut/players/v2/27/" && /^[?]rarity_id=3&page=\d{1,2}$/.test(parsed.search))); // 📦 TOTW list (rarity 3)
     // fodder.gg Price Watch page of a shared watchlist (the token is the user's own link).
     const fodderWatch = parsed.hostname === "fodder.gg" && /^\/price-watch\/[A-Za-z0-9_-]{8,64}$/.test(parsed.pathname);
     // FUTBIN player search and a player's sales page (flip check), nothing else on futbin.com.
@@ -18393,7 +18396,7 @@ try {
        (/^[/]\d{2}[/]fodder-prices$/.test(parsed.pathname) && /^[?]ratings=\d{2}(,\d{2})*&range=\d{1,3}$/.test(parsed.search))); // fodder prices per rating, every 3 h
     const htmlPage = fodderWatch || futbinPage;
     if (parsed.protocol !== "https:" || (parsed.hostname !== "r2.fut.gg" && !cheapestApi && !htmlPage)) {
-      reply({ ok: false, error: L("Geblokkeerde URL: alleen https://r2.fut.gg, FUT.GG cheapest-by-rating/momentum, fodder.gg price-watch en FUTBIN zoeken/sales/market/fodder-prices toegestaan", "Blocked URL: only https://r2.fut.gg, FUT.GG cheapest-by-rating/momentum, fodder.gg price-watch, FUTBIN search/sales/market/fodder-prices are allowed") });
+      reply({ ok: false, error: L("Geblokkeerde URL: alleen https://r2.fut.gg, FUT.GG cheapest-by-rating/momentum/TOTW, fodder.gg price-watch en FUTBIN zoeken/sales/market/fodder-prices toegestaan", "Blocked URL: only https://r2.fut.gg, FUT.GG cheapest-by-rating/momentum/TOTW, fodder.gg price-watch, FUTBIN search/sales/market/fodder-prices are allowed") });
       return;
     }
     if (!PW_GM.xhr) {

@@ -2,7 +2,7 @@
 // @name         FC Price Watch
 // @namespace    local.fc.price-watch
 // @author       Altenarista
-// @version      3.8.9
+// @version      3.8.10
 // @description  FC Price Watch met FUT.GG-PC-prijzen, PC-instapdoel, duidelijke zoekwaarschuwingen, handmatige live EA-BIN-scan met conservatieve limieten, stock-lijsten en QR-overdracht naar je telefoon.
 // @match        https://www.ea.com/*ultimate-team/web-app*
 // @match        https://www.easports.com/*ultimate-team/web-app*
@@ -4401,7 +4401,7 @@ function priceWatchMain(SCRIPT_VERSION) {
     const ordered = running ? [running, ...lists.filter(list => list !== running)] : lists;
     const ids = new Set([id, item.resourceId].filter(Boolean));
     const holo = itemIsHolo(item);
-    const skipHolo = holo && userPlatform() === "pc"; // PC: holo's skipped, except your own ✨ holo-only lists
+    const skipHolo = holo; // holo's skipped, except your own ✨ holo-only lists
     for (const list of ordered) {
       if (skipHolo && !list.holo) continue;
       // A holo and the normal card can share an id: never give one the other's max (holo-only lists excepted).
@@ -4455,7 +4455,7 @@ function priceWatchMain(SCRIPT_VERSION) {
     if (!state || state.mode === "bin") return null;
     const rating = Number(item.rating) || 0;
     if (Number(item.rareflag) > 1) return null; // specials are not fodder
-    if (itemIsHolo(item) && userPlatform() === "pc") return null; // PC: holo's skipped
+    if (itemIsHolo(item)) return null; // holo's skipped
     const max = Number((state.targets[rating] || {}).max) || 0;
     if (!(max > 0)) return null;
     try {
@@ -9880,7 +9880,7 @@ function priceWatchMain(SCRIPT_VERSION) {
   function flipRows(data, state) {
     const cards = data ? data[state.platform] || [] : [];
     return cards
-      .filter(item => !(item.holo && state.platform === "pc")) // PC: holo's skipped completely (user, 11 Dec 2026)
+      .filter(item => !item.holo) // holo's skipped completely, PC and console (user, 11 Dec 2026)
       .map(item => fodderNow(item, state.platform))
       .map(item => ({ card: item, calc: flipCalc(item, state.platform) }))
       .filter(row => !state.maxPrice || row.card.now <= state.maxPrice)
@@ -10512,10 +10512,7 @@ function priceWatchMain(SCRIPT_VERSION) {
   // EA card → FUTBIN page: FUTBIN's search rows show the card image with the exact EA id (specials:
   // players/p<eaId>.png) or the base id (regular/icons: players/<baseId>.png, "Holo" in the row text).
   // Only on your click (or a new 🟢 with 🔔 on): one card at a time, 2.5–4 s apart, cached.
-  // v2 (3.8.6): holo and normal versions can share an EA id; a holo gets its own key ("<id>h"), so a check
-  // of the normal card is never used for its holo (or the other way round). v1 could mix them.
-  const FUTBIN_IDS_KEY = "pt_futbin_ids_v2"; // { eaId | "<eaId>h": "/27/player/23024/andrei-ratiu" }
-  const fbIdKey = card => (card && card.holo ? `${card.id}h` : String(card && card.id));
+  const FUTBIN_IDS_KEY = "pt_futbin_ids_v1"; // { eaId: "/27/player/23024/andrei-ratiu" }
   const FUTBIN_SALES_KEY = "pt_futbin_sales_v1"; // { "eaId|pc": stats }
   // A check is used for 3 hours (its 24-72 h sales hardly move in that time; "now" comes fresh from the
   // sheet/FUT.GG anyway) and counts as "to refresh" after 45 min: the auto rounds take never-checked
@@ -10530,31 +10527,8 @@ function priceWatchMain(SCRIPT_VERSION) {
   function futbinStore(key) {
     if (!futbinCache[key]) {
       try { futbinCache[key] = JSON.parse(localStorage.getItem(key) || "{}") || {}; } catch (_) { futbinCache[key] = {}; }
-      // 3.8.8: keep the v1 FUTBIN pages (3.8.6 threw them away; re-searching every card got the IP blocked).
-      // FUTBIN gives a holo its own id, so v1 was right, except an id that fodder.gg lists as holo: searched again.
-      if (key === FUTBIN_IDS_KEY && !Object.keys(futbinCache[key]).length) {
-        try {
-          const old = JSON.parse(localStorage.getItem("pt_futbin_ids_v1") || "null");
-          if (old && typeof old === "object") {
-            const holo = flipHoloIds();
-            Object.keys(old).forEach(id => { if (!holo.has(Number(id))) futbinCache[key][id] = old[id]; });
-            localStorage.setItem(key, JSON.stringify(futbinCache[key]));
-          }
-        } catch (_) { /* search again */ }
-      }
     }
     return futbinCache[key];
-  }
-  // Ids that fodder.gg lists as a holo card: for these an old check (without version) is not trusted.
-  let flipHoloCache = { data: undefined, ids: new Set() };
-  function flipHoloIds() {
-    const data = typeof flipData === "undefined" ? null : flipData;
-    if (flipHoloCache.data !== data) {
-      const ids = new Set();
-      if (data) ["pc", "console"].forEach(platform => (data[platform] || []).forEach(card => { if (card && card.holo) ids.add(Number(card.id)); }));
-      flipHoloCache = { data, ids };
-    }
-    return flipHoloCache.ids;
   }
   // Browser storage is ~5 MB for all of ea.com (EA's own data included). When it is full, older checks
   // are made smaller (no table / 72 h detail) and expired ones dropped, then saved again; never silently lost.
@@ -10577,15 +10551,8 @@ function priceWatchMain(SCRIPT_VERSION) {
   const futbinPlatform = platform => (platform === "pc" ? "pc" : "ps");
 
   function futbinSalesFor(card, platform) {
-    const entry = futbinStore(FUTBIN_SALES_KEY)[`${fbIdKey(card)}|${futbinPlatform(platform)}`];
-    if (!entry || !(Date.now() - entry.fetchedAt < FUTBIN_FRESH_MS)) return null;
-    // Only a check that says which version it was (holo or not) and, when known, the same rating.
-    // A check from before 3.8.6 (no version, also via the relay): fine for a normal card, unless fodder.gg
-    // lists this id as holo too. A holo always needs its own check.
-    const h = entry.h != null ? entry.h : (flipHoloIds().has(Number(card.id)) ? -1 : 0);
-    if (h !== (card.holo ? 1 : 0)) return null;
-    if (entry.r && card.rating && entry.r !== card.rating) return null;
-    return entry;
+    const entry = futbinStore(FUTBIN_SALES_KEY)[`${card.id}|${futbinPlatform(platform)}`];
+    return entry && Date.now() - entry.fetchedAt < FUTBIN_FRESH_MS ? entry : null;
   }
 
   // Version of the stored analysis: a check made by an older version (e.g. without the 72 h data of v2) is
@@ -10623,9 +10590,7 @@ function priceWatchMain(SCRIPT_VERSION) {
   // Search the player's name; remember every exact EA id seen on the way (other versions too).
   async function futbinPathFor(card, paced) {
     const ids = futbinStore(FUTBIN_IDS_KEY);
-    const idKey = fbIdKey(card);
-    const wantHolo = !!card.holo;
-    if (ids[idKey]) return ids[idKey];
+    if (ids[card.id]) return ids[card.id];
     const baseId = card.id & 0xFFFFFF;
     const plain = text => text.normalize("NFD").replace(/[̀-ͯ]/g, "").replace(/[^\w\s-]/g, "");
     const words = card.name.split(/\s+/);
@@ -10644,15 +10609,12 @@ function priceWatchMain(SCRIPT_VERSION) {
         const text = row.textContent.replace(/\s+/g, " ").trim();
         const rating = Number((text.match(/^\d{2}/) || [])[0]) || 0;
         const holo = /\bholo\b/i.test(text) || /holo-animation/.test(html);
-        exact.forEach(id => { ids[holo ? `${id}h` : id] = path; });
-        if (exact.includes(card.id) && holo === wantHolo) found = path;
-        else if (!found && !exact.length && base.includes(baseId) && holo === wantHolo && (!rating || rating === card.rating)) found = path;
+        exact.forEach(id => { ids[id] = path; });
+        if (exact.includes(card.id)) found = path;
+        else if (!found && !exact.length && base.includes(baseId) && holo === card.holo && (!rating || rating === card.rating)) found = path;
       });
-      // Same FUTBIN page as the other version (holo vs normal): unsure which one it is, so no price at all.
-      const twin = ids[wantHolo ? String(card.id) : `${card.id}h`];
-      if (found && twin === found) found = null;
       if (found) {
-        ids[idKey] = found;
+        ids[card.id] = found;
         futbinSave(FUTBIN_IDS_KEY, ids);
         return found;
       }
@@ -12024,7 +11986,7 @@ function priceWatchMain(SCRIPT_VERSION) {
     if (!mk || mk.s24 == null || mk.s24 <= -0.02 || marketCrash(platform) || buyFall(platform, now)) return null;
     const bounce = onceNow(`bounce|${futbinPlatform(platform)}`, () => indexBouncedYesterday(platform, now));
     if (bounce == null || bounce < 0.015) return null;
-    const entry = onceNow("dayPrices", dayPriceStore)[`${fbIdKey(card)}|${futbinPlatform(platform)}`];
+    const entry = onceNow("dayPrices", dayPriceStore)[`${card.id}|${futbinPlatform(platform)}`];
     if (!entry) return null;
     const day = entry.d[ukDateKey(now - 24 * 3600000)];
     if (!day || day[1] < 8) return null;
@@ -12037,7 +11999,7 @@ function priceWatchMain(SCRIPT_VERSION) {
   }
 
   async function futbinCheckCard(card, platform, paced) {
-    const known = !!futbinStore(FUTBIN_IDS_KEY)[fbIdKey(card)];
+    const known = !!futbinStore(FUTBIN_IDS_KEY)[card.id];
     const path = await futbinPathFor(card, paced);
     if (!path) return { notFound: true };
     if (paced) await futbinSlot();
@@ -12048,11 +12010,11 @@ function priceWatchMain(SCRIPT_VERSION) {
     if (!analysed) return { notFound: true };
     const { dayParts, ...stats } = analysed;
     const prices = dayPriceStore();
-    if (dayPriceMerge(prices, `${fbIdKey(card)}|${futbinPlatform(platform)}`, dayParts)) dayPriceSave(prices);
+    if (dayPriceMerge(prices, `${card.id}|${futbinPlatform(platform)}`, dayParts)) dayPriceSave(prices);
     const store = futbinStore(FUTBIN_SALES_KEY);
     // Keep the store small: drop entries older than a day.
     Object.keys(store).forEach(key => { if (Date.now() - store[key].fetchedAt > 86400000) delete store[key]; });
-    store[`${fbIdKey(card)}|${futbinPlatform(platform)}`] = { ...stats, v: FUTBIN_STATS_VERSION, path: salesPath, h: card.holo ? 1 : 0, r: Number(card.rating) || 0, fetchedAt: Date.now() };
+    store[`${card.id}|${futbinPlatform(platform)}`] = { ...stats, v: FUTBIN_STATS_VERSION, path: salesPath, fetchedAt: Date.now() };
     if (paced) futbinSaveSoon();
     else futbinSave(FUTBIN_SALES_KEY, store);
     return stats;

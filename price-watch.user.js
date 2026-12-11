@@ -2,7 +2,7 @@
 // @name         FC Price Watch
 // @namespace    local.fc.price-watch
 // @author       Altenarista
-// @version      3.8.5
+// @version      3.8.6
 // @description  FC Price Watch met FUT.GG-PC-prijzen, PC-instapdoel, duidelijke zoekwaarschuwingen, handmatige live EA-BIN-scan met conservatieve limieten, stock-lijsten en QR-overdracht naar je telefoon.
 // @match        https://www.ea.com/*ultimate-team/web-app*
 // @match        https://www.easports.com/*ultimate-team/web-app*
@@ -4398,11 +4398,49 @@ function priceWatchMain(SCRIPT_VERSION) {
     const running = run && lists.find(list => list.id === run.listId);
     const ordered = running ? [running, ...lists.filter(list => list !== running)] : lists;
     const ids = new Set([id, item.resourceId].filter(Boolean));
+    const holo = itemIsHolo(item);
     for (const list of ordered) {
-      const player = list.players.find(entry => ids.has(entry.definitionId));
-      if (player) return { list, player, max: playerMax(list, player), sell: massBidSell(player) };
+      // A holo and the normal card can share an id: never give one the other's max (holo-only lists excepted).
+      const player = list.players.find(entry => ids.has(entry.definitionId) && (list.holo || !!entry.holo === holo));
+      if (!player) continue;
+      if (list.flipSheet) return flipBidInfo(list, player, holo, Number(item.rating) || 0);
+      return { list, player, max: playerMax(list, player), sell: massBidSell(player) };
     }
     return null;
+  }
+
+  // 🔨 Flip bids: max = the card's Koop ≤ NOW (same version: holo or not, same rating), only from a real
+  // FUTBIN check. No fresh check → no max (grey), never a guess. Rows cached 10 s (every badge asks each second).
+  let flipLiveCache = { at: 0, map: new Map() };
+  function flipLiveRow(id, holo) {
+    if (Date.now() - flipLiveCache.at > 10000) {
+      const map = new Map();
+      try {
+        const state = getFlip();
+        const data = flipData && flipData.token === state.token ? flipData : null;
+        [flipRows(data, state), momentumRows(state), metaRows(state)].forEach(rows => rows.forEach(row => {
+          if (!row.calc.futbin || !(row.calc.buy > 0)) return;
+          const key = `${row.card.id}|${row.card.holo ? 1 : 0}`;
+          const known = map.get(key);
+          if (!known || row.calc.buy < known.calc.buy) map.set(key, row); // two sources: the lower Koop ≤
+        }));
+      } catch (_) { /* nothing live */ }
+      flipLiveCache = { at: Date.now(), map };
+    }
+    return flipLiveCache.map.get(`${id}|${holo ? 1 : 0}`) || null;
+  }
+  function flipBidInfo(list, player, holo, rating) {
+    const base = { list, player, flip: true, sell: player.sell || player.flipSell || 0 };
+    if (rating && player.rating && rating !== player.rating) return { ...base, max: 0, why: L(`andere rating (${rating}, lijst ${player.rating})`, `other rating (${rating}, list ${player.rating})`) };
+    const live = flipLiveRow(player.definitionId, holo);
+    if (live) {
+      if (live.card.rating && rating && live.card.rating !== rating) return { ...base, max: 0, why: L("andere rating dan in Flip", "other rating than in Flip") };
+      if (live.calc.status === "skip") return { ...base, max: 0, why: L("Flip: geen winst meer bij Koop ≤", "Flip: no profit at Buy ≤ anymore") };
+      return { ...base, max: live.calc.buy, sell: live.calc.sell || base.sell, checkedAt: live.calc.futbin.fetchedAt };
+    }
+    // Not in Flip right now (filter, other source): the Koop ≤ of the list, only while its check is fresh.
+    if (player.checkedAt && Date.now() - player.checkedAt < FUTBIN_FRESH_MS && player.fixedMax > 0) return { ...base, max: player.fixedMax, checkedAt: player.checkedAt };
+    return { ...base, max: 0, why: L("FUTBIN-check verlopen of ontbreekt: check opnieuw in Flip (📊)", "FUTBIN check expired or missing: check again in Flip (📊)") };
   }
 
   // Fodder on "Bieden": every regular (common/rare) card on the market or in Transfer Targets gets the
@@ -4857,6 +4895,7 @@ function priceWatchMain(SCRIPT_VERSION) {
         return;
       }
     }
+    if (badge.__ptInfo.flip) badge.__ptInfo = massBidInfo(badge.__ptItem) || badge.__ptInfo;
     let advice = massBidAdvice(badge.__ptItem, badge.__ptInfo);
     // No max known (special, no target for its rating): grey "free" line, just the bid and the time.
     if (advice && advice.kind === "over" && !(badge.__ptInfo.max > 0)) advice = { ...advice, kind: "free" };
@@ -4916,7 +4955,9 @@ function priceWatchMain(SCRIPT_VERSION) {
     const pill = el("span", "pt-mb-big", big);
     if (max && live) pill.append(el("span", "pt-mb-max", ` /${shortK(max)}`));
     badge.append(pill);
-    badge.title = advice.text + (max ? ` · max ${p(max)}` : "");
+    const info = badge.__ptInfo;
+    badge.title = advice.text + (max ? ` · max ${p(max)}` : "") +
+      (info.flip ? (info.why ? ` · ⚠ ${info.why}` : info.checkedAt ? L(` · Koop ≤ FUTBIN ${Math.round((Date.now() - info.checkedAt) / 60000)} min geleden${itemIsHolo(badge.__ptItem) ? " (holo)" : ""}`, ` · Buy ≤ FUTBIN ${Math.round((Date.now() - info.checkedAt) / 60000)} min ago${itemIsHolo(badge.__ptItem) ? " (holo)" : ""}`) : "") : "");
     if (advice.left != null) {
       const endAt = auctionEnds.get(auction.tradeId);
       const time = el("span", "pt-mb-time", advice.left <= 0 ? L("loopt af", "ending") : formatLeft(advice.left));
@@ -5172,7 +5213,7 @@ function priceWatchMain(SCRIPT_VERSION) {
     }
     if (!root) return;
     let line = root.querySelector(".pt-mb-panel");
-    const info = massBidInfo(item) || fodderBidInfo(item);
+    let info = massBidInfo(item) || fodderBidInfo(item);
     if (!info || !auctionOf(item)) {
       if (line) line.remove();
       return;
@@ -5182,6 +5223,7 @@ function priceWatchMain(SCRIPT_VERSION) {
       root.insertBefore(line, root.firstChild);
     }
     line.__ptDraw = () => {
+      if (info.flip) info = massBidInfo(item) || info;
       const advice = massBidAdvice(item, info);
       line.textContent = "";
       if (!advice) return;
@@ -5192,6 +5234,9 @@ function priceWatchMain(SCRIPT_VERSION) {
         el("div", "pt-mb-panel-sub", (advice.kind === "over" ? L("Niet bieden: boven je max bod. ", "Don't bid: above your max bid. ") : wait ? L("Wacht tot de laatste 30 seconden. ", "Wait until the last 30 seconds. ") : advice.hot ? L("Laatste 30 seconden: nu bieden. ", "Last 30 seconds: bid now. ") : "") +
           (info.fodder
             ? L(`Fodder ${info.rating}: jouw max ${priceFormat.format(info.max)} (Fodder-tab)${info.sell ? ` · nu ${priceFormat.format(info.sell)}` : ""}`, `Fodder ${info.rating}: your max ${priceFormat.format(info.max)} (Fodder tab)${info.sell ? ` · now ${priceFormat.format(info.sell)}` : ""}`)
+            : info.flip
+            ? (info.why ? `⚠ ${info.why}` : ft("mb_flipLine", { sell: info.sell ? priceFormat.format(info.sell) : "—" }) +
+              (info.checkedAt ? L(` · FUTBIN ${Math.round((Date.now() - info.checkedAt) / 60000)} min geleden${itemIsHolo(item) ? " · holo" : ""}`, ` · FUTBIN ${Math.round((Date.now() - info.checkedAt) / 60000)} min ago${itemIsHolo(item) ? " · holo" : ""}`) : ""))
             : info.list.massBid.flip
             ? ft("mb_flipLine", { sell: info.sell ? priceFormat.format(info.sell) : "—" })
             : `${L("Verkoop", "Sell")} ${info.sell ? priceFormat.format(info.sell) : "—"}${info.player.sell ? L(" (jouw BIN)", " (your BIN)") : " (FUT.GG)"} · max = BIN − ${massBidPct(info.list)}%`) +
@@ -9782,7 +9827,8 @@ function priceWatchMain(SCRIPT_VERSION) {
         name: `${card.name} ${card.rating} ${card.rarity}${card.holo ? " ✨" : ""}`,
         rating: card.rating,
         fixedMax: calc.buy,
-        flipSell: calc.sell
+        flipSell: calc.sell,
+        checkedAt: calc.futbin && calc.futbin.fetchedAt ? calc.futbin.fetchedAt : 0
       };
       if (card.id > 0xFFFFFF) {
         const version = (versions.get(card.id & 0xFFFFFF) || []).find(item => item.definitionId === card.id);
@@ -10460,7 +10506,10 @@ function priceWatchMain(SCRIPT_VERSION) {
   // EA card → FUTBIN page: FUTBIN's search rows show the card image with the exact EA id (specials:
   // players/p<eaId>.png) or the base id (regular/icons: players/<baseId>.png, "Holo" in the row text).
   // Only on your click (or a new 🟢 with 🔔 on): one card at a time, 2.5–4 s apart, cached.
-  const FUTBIN_IDS_KEY = "pt_futbin_ids_v1"; // { eaId: "/27/player/23024/andrei-ratiu" }
+  // v2 (3.8.6): holo and normal versions can share an EA id; a holo gets its own key ("<id>h"), so a check
+  // of the normal card is never used for its holo (or the other way round). v1 could mix them.
+  const FUTBIN_IDS_KEY = "pt_futbin_ids_v2"; // { eaId | "<eaId>h": "/27/player/23024/andrei-ratiu" }
+  const fbIdKey = card => (card && card.holo ? `${card.id}h` : String(card && card.id));
   const FUTBIN_SALES_KEY = "pt_futbin_sales_v1"; // { "eaId|pc": stats }
   // A check is used for 3 hours (its 24-72 h sales hardly move in that time; "now" comes fresh from the
   // sheet/FUT.GG anyway) and counts as "to refresh" after 45 min: the auto rounds take never-checked
@@ -10499,8 +10548,12 @@ function priceWatchMain(SCRIPT_VERSION) {
   const futbinPlatform = platform => (platform === "pc" ? "pc" : "ps");
 
   function futbinSalesFor(card, platform) {
-    const entry = futbinStore(FUTBIN_SALES_KEY)[`${card.id}|${futbinPlatform(platform)}`];
-    return entry && Date.now() - entry.fetchedAt < FUTBIN_FRESH_MS ? entry : null;
+    const entry = futbinStore(FUTBIN_SALES_KEY)[`${fbIdKey(card)}|${futbinPlatform(platform)}`];
+    if (!entry || !(Date.now() - entry.fetchedAt < FUTBIN_FRESH_MS)) return null;
+    // Only a check that says which version it was (holo or not) and, when known, the same rating.
+    if (entry.h !== (card.holo ? 1 : 0)) return null;
+    if (entry.r && card.rating && entry.r !== card.rating) return null;
+    return entry;
   }
 
   // Version of the stored analysis: a check made by an older version (e.g. without the 72 h data of v2) is
@@ -10538,7 +10591,9 @@ function priceWatchMain(SCRIPT_VERSION) {
   // Search the player's name; remember every exact EA id seen on the way (other versions too).
   async function futbinPathFor(card, paced) {
     const ids = futbinStore(FUTBIN_IDS_KEY);
-    if (ids[card.id]) return ids[card.id];
+    const idKey = fbIdKey(card);
+    const wantHolo = !!card.holo;
+    if (ids[idKey]) return ids[idKey];
     const baseId = card.id & 0xFFFFFF;
     const plain = text => text.normalize("NFD").replace(/[̀-ͯ]/g, "").replace(/[^\w\s-]/g, "");
     const words = card.name.split(/\s+/);
@@ -10557,12 +10612,15 @@ function priceWatchMain(SCRIPT_VERSION) {
         const text = row.textContent.replace(/\s+/g, " ").trim();
         const rating = Number((text.match(/^\d{2}/) || [])[0]) || 0;
         const holo = /\bholo\b/i.test(text) || /holo-animation/.test(html);
-        exact.forEach(id => { ids[id] = path; });
-        if (exact.includes(card.id)) found = path;
-        else if (!found && !exact.length && base.includes(baseId) && holo === card.holo && (!rating || rating === card.rating)) found = path;
+        exact.forEach(id => { ids[holo ? `${id}h` : id] = path; });
+        if (exact.includes(card.id) && holo === wantHolo) found = path;
+        else if (!found && !exact.length && base.includes(baseId) && holo === wantHolo && (!rating || rating === card.rating)) found = path;
       });
+      // Same FUTBIN page as the other version (holo vs normal): unsure which one it is, so no price at all.
+      const twin = ids[wantHolo ? String(card.id) : `${card.id}h`];
+      if (found && twin === found) found = null;
       if (found) {
-        ids[card.id] = found;
+        ids[idKey] = found;
         futbinSave(FUTBIN_IDS_KEY, ids);
         return found;
       }
@@ -11934,7 +11992,7 @@ function priceWatchMain(SCRIPT_VERSION) {
     if (!mk || mk.s24 == null || mk.s24 <= -0.02 || marketCrash(platform) || buyFall(platform, now)) return null;
     const bounce = onceNow(`bounce|${futbinPlatform(platform)}`, () => indexBouncedYesterday(platform, now));
     if (bounce == null || bounce < 0.015) return null;
-    const entry = onceNow("dayPrices", dayPriceStore)[`${card.id}|${futbinPlatform(platform)}`];
+    const entry = onceNow("dayPrices", dayPriceStore)[`${fbIdKey(card)}|${futbinPlatform(platform)}`];
     if (!entry) return null;
     const day = entry.d[ukDateKey(now - 24 * 3600000)];
     if (!day || day[1] < 8) return null;
@@ -11947,7 +12005,7 @@ function priceWatchMain(SCRIPT_VERSION) {
   }
 
   async function futbinCheckCard(card, platform, paced) {
-    const known = !!futbinStore(FUTBIN_IDS_KEY)[card.id];
+    const known = !!futbinStore(FUTBIN_IDS_KEY)[fbIdKey(card)];
     const path = await futbinPathFor(card, paced);
     if (!path) return { notFound: true };
     if (paced) await futbinSlot();
@@ -11958,11 +12016,11 @@ function priceWatchMain(SCRIPT_VERSION) {
     if (!analysed) return { notFound: true };
     const { dayParts, ...stats } = analysed;
     const prices = dayPriceStore();
-    if (dayPriceMerge(prices, `${card.id}|${futbinPlatform(platform)}`, dayParts)) dayPriceSave(prices);
+    if (dayPriceMerge(prices, `${fbIdKey(card)}|${futbinPlatform(platform)}`, dayParts)) dayPriceSave(prices);
     const store = futbinStore(FUTBIN_SALES_KEY);
     // Keep the store small: drop entries older than a day.
     Object.keys(store).forEach(key => { if (Date.now() - store[key].fetchedAt > 86400000) delete store[key]; });
-    store[`${card.id}|${futbinPlatform(platform)}`] = { ...stats, v: FUTBIN_STATS_VERSION, path: salesPath, fetchedAt: Date.now() };
+    store[`${fbIdKey(card)}|${futbinPlatform(platform)}`] = { ...stats, v: FUTBIN_STATS_VERSION, path: salesPath, h: card.holo ? 1 : 0, r: Number(card.rating) || 0, fetchedAt: Date.now() };
     if (paced) futbinSaveSoon();
     else futbinSave(FUTBIN_SALES_KEY, store);
     return stats;
@@ -12910,8 +12968,16 @@ function priceWatchMain(SCRIPT_VERSION) {
     // Run maken (max BIN = buy price) or 🔨 Check bids (max bid = buy price, bar on top, badges per card).
     // look = 👀 no max: same cards and buy prices, but the market filter has no max BIN/bid (rows are coloured).
     const startFlipRun = async (bids, trigger, look) => {
-      const rows = selectedRows();
+      let rows = selectedRows();
       if (!rows.length) return showToast(ft("tickFirst"), false);
+      // Bids: only cards whose Koop ≤ comes from a real FUTBIN check (right version, holo or not).
+      if (bids) {
+        const unchecked = rows.filter(row => !row.calc.futbin);
+        rows = rows.filter(row => row.calc.futbin);
+        if (unchecked.length) showToast(L(`${unchecked.length} kaart(en) niet op FUTBIN gecheckt, niet meegenomen: ${unchecked.slice(0, 3).map(row => row.card.name).join(", ")}. Check ze eerst (📊).`,
+          `${unchecked.length} card(s) not checked on FUTBIN, left out: ${unchecked.slice(0, 3).map(row => row.card.name).join(", ")}. Check them first (📊).`), false);
+        if (!rows.length) return;
+      }
       trigger.disabled = true;
       try {
         const players = await flipPlayers(rows);

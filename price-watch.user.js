@@ -2,7 +2,7 @@
 // @name         FC Price Watch
 // @namespace    local.fc.price-watch
 // @author       Altenarista
-// @version      3.8.1
+// @version      3.8.2
 // @description  FC Price Watch met FUT.GG-PC-prijzen, PC-instapdoel, duidelijke zoekwaarschuwingen, handmatige live EA-BIN-scan met conservatieve limieten, stock-lijsten en QR-overdracht naar je telefoon.
 // @match        https://www.ea.com/*ultimate-team/web-app*
 // @match        https://www.easports.com/*ultimate-team/web-app*
@@ -4425,16 +4425,22 @@ function priceWatchMain(SCRIPT_VERSION) {
 
   // Auction end times per tradeId. EA's auction.expires is the seconds left when the data came in; a
   // re-render can reuse old data, so only an earlier estimate replaces the one we have (no extensions).
+  // A higher bid than we saw before is new data: EA puts the clock back up (bid in the last seconds),
+  // so then the new, later end time counts.
   const auctionEnds = new Map();
+  const auctionEndBids = new Map();
 
   function auctionEndAt(auction) {
     if (!auction || !auction.tradeId) return 0;
     const seconds = Number(auction.expires);
     const known = auctionEnds.get(auction.tradeId) || 0;
+    const bid = Number(auction.currentBid) || 0;
+    const newBid = bid > (auctionEndBids.get(auction.tradeId) || 0);
     if (seconds > 0) {
       const estimate = Date.now() + seconds * 1000;
-      if (!known || estimate < known) auctionEnds.set(auction.tradeId, estimate);
+      if (!known || estimate < known || (newBid && estimate > known)) auctionEnds.set(auction.tradeId, estimate);
     }
+    if (bid > 0 && newBid) auctionEndBids.set(auction.tradeId, bid);
     return auctionEnds.get(auction.tradeId) || 0;
   }
 
@@ -4623,11 +4629,15 @@ function priceWatchMain(SCRIPT_VERSION) {
     noteSearchRow(root, item);
     markSearchVersion(root, item);
     root.querySelectorAll(".pt-mb-badge").forEach(node => node.remove());
-    root.classList.remove("pt-mb-hot", "pt-mb-over", "pt-mb-ok", "pt-mb-highest", "pt-mb-tilerow", "pt-mb-linerow", "pt-mb-bin", "pt-mb-binhot");
-    const info = massBidInfo(item) || runBinInfo(item) || fodderBidInfo(item);
-    if (!info || !auctionOf(item)) return;
+    root.classList.remove("pt-mb-free", "pt-mb-hot", "pt-mb-over", "pt-mb-ok", "pt-mb-highest", "pt-mb-tilerow", "pt-mb-linerow", "pt-mb-bin", "pt-mb-binhot", "pt-mb-mine", "pt-mb-alarm");
+    const auctionNow = auctionOf(item);
+    const watchedNow = !!(auctionNow && (auctionNow.watched || auctionNow.bidState === "highest" || auctionNow.bidState === "outbid"));
+    const info = massBidInfo(item) || runBinInfo(item) || fodderBidInfo(item) ||
+      { free: true, list: { name: "" }, player: { sell: 0 }, max: 0, sell: 0 };
+    if (!auctionNow) return;
     const badge = el("div", "pt-mb-badge");
     badge.__ptItem = item;
+    badge.__ptCell = cell; // EA may swap in fresh data (new bid, Watch): read it again every second
     badge.__ptInfo = info;
     badge.__ptRow = root;
     (root.querySelector(".entityContainer") || root).appendChild(badge);
@@ -4832,12 +4842,40 @@ function priceWatchMain(SCRIPT_VERSION) {
 
   function drawMassBidBadge(badge) {
     if (badge.__ptInfo.binOnly) return drawRunBinBadge(badge);
-    const advice = massBidAdvice(badge.__ptItem, badge.__ptInfo);
+    try {
+      const fresh = badge.__ptCell && typeof badge.__ptCell.getData === "function" && badge.__ptCell.getData();
+      if (fresh && auctionOf(fresh)) badge.__ptItem = fresh;
+    } catch (_) { /* keep the last data */ }
+    // A card without a max shows only once you watch it or bid on it.
+    if (badge.__ptInfo.free) {
+      const a = auctionOf(badge.__ptItem) || {};
+      const on = !!(a.watched || a.bidState === "highest" || a.bidState === "outbid");
+      badge.style.display = on ? "" : "none";
+      if (!on) {
+        badge.__ptState = null;
+        badge.__ptRow.classList.remove("pt-mb-free", "pt-mb-mine", "pt-mb-alarm", "pt-mb-hot", "pt-mb-over", "pt-mb-ok", "pt-mb-highest");
+        return;
+      }
+    }
+    let advice = massBidAdvice(badge.__ptItem, badge.__ptInfo);
+    // No max known (special, no target for its rating): grey "free" line, just the bid and the time.
+    if (advice && advice.kind === "over" && !(badge.__ptInfo.max > 0)) advice = { ...advice, kind: "free" };
     const row = badge.__ptRow;
+    row.classList.toggle("pt-mb-free", !!(advice && advice.kind === "free"));
     row.classList.toggle("pt-mb-hot", !!(advice && advice.hot));
     row.classList.toggle("pt-mb-over", !!(advice && advice.kind === "over"));
     row.classList.toggle("pt-mb-ok", !!(advice && advice.kind === "ok"));
     row.classList.toggle("pt-mb-highest", !!(advice && advice.kind === "highest"));
+    // 👀 Cards you watch or bid on stand out (orange bar); outbid while still under your max, or under
+    // 1 min left and you're not highest: red blink. The 👀 chip at the top counts them.
+    const auction = auctionOf(badge.__ptItem) || {};
+    const watched = !!(auction.watched || auction.bidState === "highest" || auction.bidState === "outbid");
+    const live = !!advice && ["ok", "over", "highest", "free"].includes(advice.kind);
+    const outbid = watched && !!advice && advice.kind === "ok" && auction.bidState === "outbid";
+    const urgent = watched && !!advice && advice.kind === "ok" && advice.left != null && advice.left <= 60;
+    row.classList.toggle("pt-mb-mine", watched && live);
+    row.classList.toggle("pt-mb-alarm", outbid || urgent);
+    badge.__ptState = { watched: watched && live, alarm: outbid || urgent, outbid, left: advice ? advice.left : null };
     // Buy Now at or under the buy target: green row; 10%+ under: blinking green.
     const bin = massBinDeal(badge.__ptItem, badge.__ptInfo);
     row.classList.toggle("pt-mb-bin", !!bin && !bin.strong);
@@ -4865,12 +4903,23 @@ function priceWatchMain(SCRIPT_VERSION) {
       return;
     }
     if (bin) badge.append(el("div", "pt-mb-binline", L(`⚡ Buy Now ${priceFormat.format(bin.price)} ≤ max ${priceFormat.format(badge.__ptInfo.max)} (${bin.under}% eronder)`, `⚡ Buy Now ${priceFormat.format(bin.price)} ≤ max ${priceFormat.format(badge.__ptInfo.max)} (${bin.under}% under)`)));
-    const main = el("span", "pt-mb-line-main", `🎯 ${advice.text}`);
-    badge.append(main);
+    // One word + the price, the max small, the time big on the right.
+    const p = value => priceFormat.format(value || 0);
+    const max = badge.__ptInfo.max;
+    const big = advice.kind === "ok" ? `${outbid ? "⚠ " : ""}${p(advice.bid)}`
+      : advice.kind === "over" ? "✕"
+        : advice.kind === "free" ? `${auction.bidState === "outbid" ? "⚠ " : ""}${p(advice.bid)}`
+        : advice.kind === "highest" ? "✔"
+          : advice.text;
+    const pill = el("span", "pt-mb-big", big);
+    if (max && live) pill.append(el("span", "pt-mb-max", ` /${shortK(max)}`));
+    badge.append(pill);
+    badge.title = advice.text + (max ? ` · max ${p(max)}` : "");
     if (advice.left != null) {
-      const endAt = auctionEnds.get((auctionOf(badge.__ptItem) || {}).tradeId);
-      badge.append(el("span", "pt-mb-left", advice.left <= 0 ? L("loopt af", "ending")
-        : L(`nog ${formatLeft(advice.left)}${endAt ? ` · eindigt ${formatTime(endAt)}` : ""}`, `${formatLeft(advice.left)} left${endAt ? ` · ends ${formatTime(endAt)}` : ""}`)));
+      const endAt = auctionEnds.get(auction.tradeId);
+      const time = el("span", "pt-mb-time", advice.left <= 0 ? L("loopt af", "ending") : formatLeft(advice.left));
+      if (endAt) time.title = L(`eindigt ${formatTime(endAt)}`, `ends ${formatTime(endAt)}`);
+      badge.append(time);
     }
   }
 
@@ -4923,7 +4972,76 @@ function priceWatchMain(SCRIPT_VERSION) {
       if (!line.isConnected) return void massBidPanels.delete(line);
       line.__ptDraw();
     });
+    drawWatchedChip();
   }, 1000);
+
+  // 👀 Overview of your watched cards / bids on this screen, soonest first. Click a line = EA selects that
+  // card (same as tapping it) so its bid panel opens; you bid yourself. Wide screen: list on the left;
+  // phone: a chip at the top, tap it to open the list.
+  let watchedPanel = null;
+  const shortK = value => (value >= 1000 ? `${+(value / 1000).toFixed(value >= 10000 ? 0 : 1)}K` : String(value || ""));
+  let watchedPanelOpen = false;
+  function drawWatchedChip() {
+    const mine = [...massBidCells].filter(badge => badge.isConnected && badge.__ptState && badge.__ptState.watched && badge.__ptRow.offsetParent);
+    if (!mine.length) {
+      if (watchedPanel) watchedPanel.style.display = "none";
+      return;
+    }
+    if (!watchedPanel || !watchedPanel.isConnected) {
+      watchedPanel = el("div", "pt-mb-side");
+      const head = el("button", "pt-mb-side-head");
+      head.type = "button";
+      head.addEventListener("click", () => { watchedPanelOpen = !watchedPanelOpen; watchedPanel.__ptKey = ""; drawWatchedChip(); });
+      const legend = el("div", "pt-mb-side-legend");
+      [["#ff8a80", L("overboden", "outbid")], ["#6be38f", L("bieden", "bid")], ["#7fc8ff", L("jij hoogste", "you're highest")], ["#5b6575", L("te duur", "too dear")], ["#d7dee9", L("geen max", "no max")]]
+        .forEach(([color, label]) => { const item = el("span", "", ` ${label}`); const dot = el("b", "", "■"); dot.style.color = color; item.prepend(dot); legend.appendChild(item); });
+      legend.appendChild(el("span", "pt-mb-max", L("/8.5K = je max", "/8.5K = your max")));
+      watchedPanel.append(head, legend, el("div", "pt-mb-side-list"));
+      document.body.appendChild(watchedPanel);
+    }
+    const wide = window.innerWidth >= 1100;
+    const sorted = mine.slice().sort((a, b) => (b.__ptState.alarm - a.__ptState.alarm) || ((a.__ptState.left ?? 1e9) - (b.__ptState.left ?? 1e9)));
+    const alarms = sorted.filter(badge => badge.__ptState.alarm).length;
+    const outbid = sorted.filter(badge => badge.__ptState.outbid).length;
+    const head = watchedPanel.firstChild;
+    const headText = `👀 ${mine.length}` + (alarms ? ` · ⚠ ${alarms}` : "") + (wide ? "" : watchedPanelOpen ? " ▲" : " ▼");
+    if (head.textContent !== headText) head.textContent = headText;
+    watchedPanel.classList.toggle("pt-mb-side-wide", wide);
+    watchedPanel.classList.toggle("pt-mb-side-alarm", alarms > 0);
+    const list = watchedPanel.lastChild;
+    const open = wide || watchedPanelOpen;
+    list.style.display = open ? "" : "none";
+    list.previousSibling.style.display = open ? "" : "none";
+    watchedPanel.style.display = "";
+    if (!open) return;
+    const lines = sorted.map(badge => {
+      const row = badge.__ptRow;
+      const item = badge.__ptItem;
+      const name = ((row.querySelector(".name") || {}).textContent || "").trim() || String(item.rating || "?");
+      const big = badge.querySelector(".pt-mb-big");
+      const status = big ? (big.firstChild && big.firstChild.nodeType === 3 ? big.firstChild.textContent : big.textContent) : "";
+      const max = badge.__ptInfo && badge.__ptInfo.max ? `/${shortK(badge.__ptInfo.max)}` : "";
+      const time = (badge.querySelector(".pt-mb-time") || {}).textContent || "";
+      return { row, text: name, status, max, time, alarm: badge.__ptState.alarm, selected: row.classList.contains("selected"),
+        kind: row.classList.contains("pt-mb-highest") ? "highest" : row.classList.contains("pt-mb-over") ? "over" : row.classList.contains("pt-mb-free") ? "free" : "ok" };
+    });
+    const key = lines.map(line => [line.text, line.status, line.max, line.time, line.alarm, line.selected].join("|")).join("~");
+    if (watchedPanel.__ptKey === key) return;
+    watchedPanel.__ptKey = key;
+    list.textContent = "";
+    lines.forEach(line => {
+      const button = el("button", `pt-mb-side-row pt-mb-side-${line.kind}${line.alarm ? " pt-mb-side-rowalarm" : ""}${line.selected ? " pt-mb-side-sel" : ""}`);
+      button.type = "button";
+      button.append(el("span", "pt-mb-side-time", line.time), el("span", "pt-mb-side-name", line.text), el("span", "pt-mb-side-status", line.status), el("span", "pt-mb-side-max", line.max));
+      button.addEventListener("click", () => {
+        if (!line.row.isConnected) return;
+        line.row.scrollIntoView({ block: "center" });
+        tapRow(line.row);
+        if (!wide) { watchedPanelOpen = false; watchedPanel.__ptKey = ""; }
+      });
+      list.appendChild(button);
+    });
+  }
 
   // In the card's bid panel: does EA's minimum bid still fit your max, and how long is left.
   function addMassBidPanel(panel, item) {
@@ -16417,9 +16535,38 @@ li.pt-version-other .entityContainer, li.pt-version-other .rowContent { opacity:
 .pt-mb-badge.pt-mb-lost { color: #9aa6b8; }
 .pt-mb-left { color: #ffd76a; }
 li.pt-mb-linerow { flex-wrap: wrap; }
+.pt-mb-line-main { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+.pt-mb-big { font-size: 15px; font-weight: 800; letter-spacing: .2px; }
+.pt-mb-small { font-size: 12px; font-weight: 600; color: #9fb0c3; }
+.pt-mb-time { font-size: 15px; font-weight: 800; color: #ffd76a; font-variant-numeric: tabular-nums; }
+li.pt-mb-mine.listFUTItem { box-shadow: inset 6px 0 0 #ffb020 !important; }
+li.pt-mb-alarm.listFUTItem { animation: pt-mb-alarm .8s ease-in-out infinite !important; }
+li.pt-mb-alarm > .pt-mb-badge, li.pt-mb-alarm > .pt-mb-badge .pt-mb-big { color: #ff8a80; }
+@keyframes pt-mb-alarm { 0%, 100% { box-shadow: inset 6px 0 0 #ffb020, inset 0 0 0 3px #ff5a4e; } 50% { box-shadow: inset 6px 0 0 #ffb020, inset 0 0 0 3px transparent; } }
+.pt-mb-side { position: fixed; top: 64px; left: 50%; transform: translateX(-50%); z-index: 100000; width: min(260px, 92vw); font: 600 12px/1 sans-serif; color: #e8eef7; }
+.pt-mb-side.pt-mb-side-wide { left: 12px; top: 90px; transform: none; width: 240px; }
+.pt-mb-side-legend { display: flex; flex-wrap: wrap; gap: 4px 10px; margin-top: 4px; padding: 5px 8px; border-radius: 8px; background: rgba(10, 14, 22, .96); font-size: 11px; line-height: 1.2; color: #c9d4e3; }
+.pt-mb-max, .pt-mb-side-max { color: #6f7d92; font-weight: 600; font-size: 10px; }
+.pt-mb-side-max { width: 34px; flex: none; text-align: right; }
+.pt-mb-side-head { display: block; width: 100%; border: 0; border-radius: 8px; padding: 6px 10px; font: 800 13px/1.2 sans-serif; color: #1a1205;
+  background: #ffb020; box-shadow: 0 3px 10px rgba(0,0,0,.5); cursor: pointer; text-align: center; white-space: nowrap; }
+.pt-mb-side-alarm .pt-mb-side-head { background: #ff5a4e; color: #fff; animation: pt-mb-pulse 1s ease-in-out infinite; }
+.pt-mb-side-list { margin-top: 4px; max-height: 75vh; overflow-y: auto; display: flex; flex-direction: column; gap: 2px; padding: 4px; border-radius: 8px;
+  background: rgba(10, 14, 22, .96); box-shadow: 0 4px 14px rgba(0,0,0,.5); }
+.pt-mb-side-row { display: flex; align-items: center; gap: 6px; width: 100%; height: 20px; flex: none; box-sizing: border-box; text-align: left; border: 0;
+  border-left: 3px solid #ffb020; border-radius: 3px; padding: 0 6px; background: #1a2230; color: inherit; font: inherit; cursor: pointer; }
+.pt-mb-side-row:hover { background: #26324a; }
+.pt-mb-side-sel { outline: 1px solid #fff; }
+.pt-mb-side-time { width: 32px; flex: none; color: #ffd76a; font-weight: 700; font-variant-numeric: tabular-nums; }
+.pt-mb-side-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pt-mb-side-status { flex: none; font-weight: 800; color: #6be38f; }
+.pt-mb-side-highest { border-left-color: #7fc8ff; } .pt-mb-side-highest .pt-mb-side-status { color: #7fc8ff; }
+.pt-mb-side-free { border-left-color: #d7dee9; } .pt-mb-side-free .pt-mb-side-status { color: #d7dee9; }
+.pt-mb-side-over { border-left-color: #5b6575; opacity: .5; } .pt-mb-side-over .pt-mb-side-status { color: #ff7b7b; }
+.pt-mb-side-rowalarm { border-left-color: #ff5a4e; background: rgba(255, 90, 78, .18); animation: pt-mb-pulse 1s ease-in-out infinite; } .pt-mb-side-rowalarm .pt-mb-side-status { color: #ff8a80; }
 li.pt-mb-linerow > .pt-mb-badge:not(.pt-mb-tile) { flex: 0 0 100%; width: 100%; grid-column: 1 / -1; order: 99; box-sizing: border-box;
-  position: static; display: flex; flex-wrap: wrap; justify-content: space-between; gap: 2px 10px; margin: 0; padding: 6px 14px 8px;
-  border-top: 1px solid rgba(255,255,255,.08); font-size: 13px; }
+  position: static; display: flex; justify-content: flex-end; align-items: center; gap: 12px; margin: 0; padding: 0 14px 6px; font-size: 13px; }
+li.pt-mb-linerow > .pt-mb-badge .pt-mb-big { font-size: 13px; padding: 1px 9px; border-radius: 9px; background: rgba(0,0,0,.35); }
 .listFUTItem.pt-mb-over:not(.pt-mb-tilerow), li.pt-mb-over:not(.pt-mb-tilerow) { opacity: .55; }
 .pt-mb-tilerow, .pt-mb-tilerow > .rowContent { position: relative; }
 .pt-mb-tilerow.pt-mb-over > :not(.pt-mb-badge) { opacity: .4; }

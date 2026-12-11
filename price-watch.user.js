@@ -2,7 +2,7 @@
 // @name         FC Price Watch
 // @namespace    local.fc.price-watch
 // @author       Altenarista
-// @version      3.8.4
+// @version      3.8.5
 // @description  FC Price Watch met FUT.GG-PC-prijzen, PC-instapdoel, duidelijke zoekwaarschuwingen, handmatige live EA-BIN-scan met conservatieve limieten, stock-lijsten en QR-overdracht naar je telefoon.
 // @match        https://www.ea.com/*ultimate-team/web-app*
 // @match        https://www.easports.com/*ultimate-team/web-app*
@@ -4872,10 +4872,12 @@ function priceWatchMain(SCRIPT_VERSION) {
     const watched = !!(auction.watched || auction.bidState === "highest" || auction.bidState === "outbid");
     const live = !!advice && ["ok", "over", "highest", "free"].includes(advice.kind);
     const outbid = watched && !!advice && advice.kind === "ok" && auction.bidState === "outbid";
-    const urgent = watched && !!advice && advice.kind === "ok" && advice.left != null && advice.left <= 60;
+    // Rule: only bid in the last 30 seconds. So red only then (still under your max, not highest);
+    // outbid earlier just shows ⚠ in the pill.
+    const urgent = watched && !!advice && advice.kind === "ok" && advice.left != null && advice.left <= MASS_BID_HOT_SECONDS;
     row.classList.toggle("pt-mb-mine", watched && live);
-    row.classList.toggle("pt-mb-alarm", outbid || urgent);
-    badge.__ptState = { watched: watched && live, alarm: outbid || urgent, outbid, left: advice ? advice.left : null };
+    row.classList.toggle("pt-mb-alarm", urgent);
+    badge.__ptState = { watched: watched && live, alarm: urgent, outbid, left: advice ? advice.left : null };
     // Buy Now at or under the buy target: green row; 10%+ under: blinking green.
     const bin = massBinDeal(badge.__ptItem, badge.__ptInfo);
     row.classList.toggle("pt-mb-bin", !!bin && !bin.strong);

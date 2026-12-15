@@ -2,7 +2,7 @@
 // @name         FC Price Watch
 // @namespace    local.fc.price-watch
 // @author       Altenarista
-// @version      3.8.15
+// @version      3.8.16
 // @description  FC Price Watch met FUT.GG-PC-prijzen, PC-instapdoel, duidelijke zoekwaarschuwingen, handmatige live EA-BIN-scan met conservatieve limieten, stock-lijsten en QR-overdracht naar je telefoon.
 // @match        https://www.ea.com/*ultimate-team/web-app*
 // @match        https://www.easports.com/*ultimate-team/web-app*
@@ -9180,7 +9180,7 @@ function priceWatchMain(SCRIPT_VERSION) {
       if (state.minPct === 2) state.minPct = 5;
       state.minPct5 = true;
     }
-    const out = Object.assign({ token: "", platform: "pc", maxPrice: 500000, minPct: 5, minPct5: true, onlyDeals: false, alert: false, sort: "score", lang: "en", autoFutbin: true, source: "fodder" }, state || {});
+    const out = Object.assign({ token: "", platform: "pc", maxPrice: 500000, minPct: 5, minPct5: true, onlyDeals: false, onlyIcons: false, alert: false, sort: "score", lang: "en", autoFutbin: true, source: "fodder" }, state || {});
     const fromEa = eaPlatform(); // your EA account's platform beats a saved setting
     if (fromEa) out.platform = fromEa;
     return out;
@@ -12559,6 +12559,20 @@ function priceWatchMain(SCRIPT_VERSION) {
   }
 
   // Momentum rows for the current platform, biggest 24 h dip first, with your max price and min profit.
+  // 👑 Icons (v3.8.16): icons sell only 3–60 times a day, so the normal "Min sales" hid them all. They get
+  // their own low bar (ICON_MIN_SALES) and a 👑 view: icons only, sorted by how close "now" is to the
+  // FUTBIN low (P10 of the sales). Below the low by more than 5% = suspect (FUT.GG price may lag): check BIN.
+  const ICON_MIN_SALES = 5;
+  function flipIsIcon(card) {
+    return !!card && (card.icon != null ? !!card.icon : /\bicon/i.test(card.rarity || ""));
+  }
+  function iconLow(row) {
+    const fb = row.calc.futbin;
+    if (!fb || !(fb.p10 > 0) || !(row.card.now > 0)) return null;
+    const ratio = row.card.now / fb.p10;
+    return { low: fb.p10, ratio, kind: ratio < 0.95 ? "under" : ratio <= 1 ? "at" : ratio <= 1.05 ? "near" : null };
+  }
+
   function momentumRows(state) {
     const set = momentumData && momentumData[state.platform];
     return (set ? set.cards : [])
@@ -12706,6 +12720,13 @@ function priceWatchMain(SCRIPT_VERSION) {
     onlyDeals.type = "checkbox";
     const dealsText = el("span", "pt-muted");
     dealsBox.append(onlyDeals, dealsText);
+    const iconBox = el("label", "pt-fx-toggle");
+    const iconCheck = el("input");
+    iconCheck.type = "checkbox";
+    iconBox.append(iconCheck, el("span", "pt-muted", L("👑 Iconen", "👑 Icons")));
+    iconBox.title = L("Alleen iconen, van alle bronnen, gesorteerd op hoe dicht ze bij hun low zitten (P10 van de FUTBIN-verkopen). 👑 op low = 0–5% eronder, 👑 onder low = meer dan 5% eronder: verdacht, check zelf de laagste BIN. Iconen hoeven maar " + ICON_MIN_SALES + " verkopen per dag voor 'Min. verkopen'.",
+      "Icons only, from all sources, sorted by how close they are to their low (P10 of the FUTBIN sales). 👑 at low = 0–5% under, 👑 under low = more than 5% under: suspect, check the lowest BIN yourself. Icons need only " + ICON_MIN_SALES + " sales a day for 'Min sales'.");
+    iconCheck.addEventListener("change", () => { update(state => { state.onlyIcons = iconCheck.checked; }); if (iconCheck.checked) loadMomentum(false); });
     const fallBox = el("label", "pt-fx-toggle");
     const fallCheck = el("input");
     fallCheck.type = "checkbox";
@@ -12815,7 +12836,7 @@ function priceWatchMain(SCRIPT_VERSION) {
     row1.append(el("span", "pt-fx-title", "Flip"), sourceSeg.box, platformSeg.box, filterInput, futbinButton, runButton, bidButton, lookButton);
     const row2 = el("div", "pt-fx-row pt-fx-row2");
     status.className = "pt-watch-status pt-fx-status";
-    row2.append(sortSeg.box, dealsBox, fallBox, selectMenu, recheckButton, watchButton, leaksButton, el("span", "pt-fx-spacer"), refresh, alertButton, settingsButton, helpButton, langButton);
+    row2.append(sortSeg.box, dealsBox, iconBox, fallBox, selectMenu, recheckButton, watchButton, leaksButton, el("span", "pt-fx-spacer"), refresh, alertButton, settingsButton, helpButton, langButton);
     // Phone: one compact first row (title, source, platform, search); the action buttons slide in row 2.
     // The FUTBIN chip gets its own full-width line there (at the end of the sliding row it fell off the screen).
     const rowFb = el("div", "pt-fx-row pt-fx-rowfb");
@@ -13445,6 +13466,8 @@ function priceWatchMain(SCRIPT_VERSION) {
       sortSeg.buttons.forEach(item => item.classList.toggle("pt-fx-on", item.dataset.value === sortSelect.value));
       sortSeg.box.style.display = sortSelect.style.display;
       dealsBox.classList.toggle("pt-fx-on", !!state.onlyDeals);
+      iconCheck.checked = !!state.onlyIcons;
+      iconBox.classList.toggle("pt-fx-on", !!state.onlyIcons);
       fallCheck.checked = ignoreFall();
       fallBox.classList.toggle("pt-fx-on", fallCheck.checked);
       alertButton.style.display = momentum ? "none" : ""; // the alert stays on the fodder.gg list
@@ -13460,7 +13483,19 @@ function priceWatchMain(SCRIPT_VERSION) {
 
       const data = flipData && flipData.token === state.token ? flipData : null;
       const deal = row => !state.onlyDeals || row.calc.status === "buy" || row.calc.status === "near";
-      if (all) {
+      const icons = !!state.onlyIcons;
+      if (icons) {
+        // 👑 All icons of every source (no 🟢/🟡 filter: icons are thin, so they are rarely green), one row per
+        // card (the one with a FUTBIN check first), closest to the low first; no FUTBIN check = at the end.
+        const byId = new Map();
+        [momentumRows(state), metaRows(state), flipRows(data, state)].forEach(rows => rows.forEach(row => {
+          if (!flipIsIcon(row.card)) return;
+          const known = byId.get(row.card.id);
+          if (!known || (!known.calc.futbin && row.calc.futbin)) byId.set(row.card.id, row);
+        }));
+        const ratio = row => { const low = iconLow(row); return low ? low.ratio : Infinity; };
+        shown = [...byId.values()].sort((a, b) => ratio(a) - ratio(b) || b.card.now - a.card.now);
+      } else if (all) {
         // Every source ranked its own way, one row per card (the best-scored one), then one order by score.
         const byId = new Map();
         const scoreOf = row => (row.opp ? row.opp.score : -1);
@@ -13480,7 +13515,7 @@ function priceWatchMain(SCRIPT_VERSION) {
         shown = rankFlipOpportunities(flipRows(data, state).filter(deal), state.platform);
         if (state.sort === "signal" || state.platform !== "pc") shown.sort((a, b) => FLIP_ORDER[a.calc.status] - FLIP_ORDER[b.calc.status] || b.calc.pct - a.calc.pct);
       }
-      if (!all) signalLogTouch(meta ? "meta" : momentum ? "futgg" : "fodder", shown.map(row => ({ k: `${row.card.id}|${state.platform}`, n: row.card.name, price: row.card.now,
+      if (!all && !icons) signalLogTouch(meta ? "meta" : momentum ? "futgg" : "fodder", shown.map(row => ({ k: `${row.card.id}|${state.platform}`, n: row.card.name, price: row.card.now,
         green: row.calc.status === "buy" || row.calc.leakFrom === "buy", buy: row.calc.buy, sell: row.calc.sell })));
       const listSize = shown.length;
       // "Done" = FUTBIN was asked: a usable check, a check with too few sales (calc.futbin stays empty, but it
@@ -13499,7 +13534,7 @@ function priceWatchMain(SCRIPT_VERSION) {
         : "";
       if (filterText.trim()) shown = shown.filter(matchesFilter);
       // Min sales (display only, after the signal log): hide checked cards with too few FUTBIN sales in 24 h.
-      if (state.minSales > 0) shown = shown.filter(row => !row.calc.futbin || Number(row.calc.futbin.sales24) >= state.minSales);
+      if (state.minSales > 0) shown = shown.filter(row => !row.calc.futbin || Number(row.calc.futbin.sales24) >= (flipIsIcon(row.card) ? Math.min(state.minSales, ICON_MIN_SALES) : state.minSales));
 
       // FUTBIN chip: progress of the list (checked / all) and a click = check the real sales now.
       const paused = state.autoFutbin && Date.now() < futbinAutoPause;
@@ -13613,7 +13648,8 @@ function priceWatchMain(SCRIPT_VERSION) {
         const open = expanded.has(item.id);
         const rowKey = `${item.id}|${item.holo ? 1 : 0}|${item.src || ""}`;
         const leak = leakAdvice(item);
-        const sig = JSON.stringify([flipLang(), state.platform, open, calc.status, calc.buy, calc.sell, calc.profit, calc.pct, calc.gap, calc.bid, calc.move, calc.leakNamed, calc.night, calc.warnings,
+        const crown = flipIsIcon(item) ? iconLow(row) : null;
+        const sig = JSON.stringify([crown ? [crown.kind, crown.low] : 0, flipLang(), state.platform, open, calc.status, calc.buy, calc.sell, calc.profit, calc.pct, calc.gap, calc.bid, calc.move, calc.leakNamed, calc.night, calc.warnings,
           calc.futbin ? [calc.futbin.fetchedAt, calc.futbin.sales24, calc.futbin.sellThrough] : 0, opp ? [opp.score, opp.level, opp.change24] : 0, leak ? [leak.dir, leak.lines] : 0,
           item.name, item.rating, item.rarity, item.now, item.nowSrc, item.m24, item.m6, item.change, item.url, (item.trend || []).slice(-7)]);
         const known = rowCache.get(rowKey);
@@ -13662,6 +13698,15 @@ function priceWatchMain(SCRIPT_VERSION) {
         const nameLine = el("div", "pt-fx-name");
         nameLine.append(el("b", "pt-cheapest-main", item.name), el("span", "pt-fx-meta", `${item.rating} · ${item.rarity}`));
         if (item.holo) nameLine.appendChild(el("span", "pt-fx-pill", "✨"));
+        if (crown && crown.kind) {
+          const fbSales = calc.futbin ? Math.round(calc.futbin.salesPerDay || calc.futbin.sales24 || 0) : 0;
+          const text = crown.kind === "under" ? L("👑 onder low", "👑 under low") : crown.kind === "at" ? L("👑 op low", "👑 at low") : L("👑 bij low", "👑 near low");
+          const pill = el("span", `pt-fx-pill ${crown.kind === "under" ? "pt-fx-pill-warn" : "pt-fx-pill-good"}`, `${text} · ${fbSales}/${L("dag", "day")}`);
+          pill.title = L(`Nu ${money(item.now)} · low (P10 FUTBIN) ${money(crown.low)} (${flipPct((crown.ratio - 1) * 100, 1)}) · ~${fbSales} verkopen per dag.`,
+            `Now ${money(item.now)} · low (P10 FUTBIN) ${money(crown.low)} (${flipPct((crown.ratio - 1) * 100, 1)}) · ~${fbSales} sales a day.`)
+            + (crown.kind === "under" ? L(" Meer dan 5% onder de low: verdacht, FUT.GG kan achterlopen. Check zelf de laagste BIN.", " More than 5% under the low: suspect, FUT.GG may lag. Check the lowest BIN yourself.") : "");
+          nameLine.appendChild(pill);
+        }
         if (leak) {
           const pill = el("span", `pt-fx-pill ${leak.dir === "down" ? "pt-fx-pill-bad" : "pt-fx-pill-good"}`, leak.dir === "down" ? "📰⬇" : leak.dir === "up" ? "📰⬆" : "📰💰");
           pill.title = leak.lines.join("\n");

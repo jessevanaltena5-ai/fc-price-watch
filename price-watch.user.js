@@ -2,7 +2,7 @@
 // @name         FC Price Watch
 // @namespace    local.fc.price-watch
 // @author       Altenarista
-// @version      3.8.13
+// @version      3.8.14
 // @description  FC Price Watch met FUT.GG-PC-prijzen, PC-instapdoel, duidelijke zoekwaarschuwingen, handmatige live EA-BIN-scan met conservatieve limieten, stock-lijsten en QR-overdracht naar je telefoon.
 // @match        https://www.ea.com/*ultimate-team/web-app*
 // @match        https://www.easports.com/*ultimate-team/web-app*
@@ -7512,6 +7512,67 @@ function priceWatchMain(SCRIPT_VERSION) {
     oneHandPad.querySelector(".pt-oh-prev").disabled = runLoading || run.index <= 0;
   }
   window.setInterval(oneHandTick, 300);
+
+  // ✋ on your own search filter (no round running, e.g. a TOTW snipe): one big thumb button raises the
+  // min bid by one EA step (150 → 200 → 250 …) so EA gives fresh results; you press EA's Search yourself.
+  // At or above your max BIN it starts again at 150. Never searches by itself.
+  let freePad = null;
+  let freePadLockUntil = 0;
+  function freeFilterCriteria() {
+    const controller = currentSearchFilters();
+    const viewmodel = controller && (controller.viewmodel || controller._viewmodel);
+    return (viewmodel && viewmodel.searchCriteria) || null;
+  }
+  function freeMinBidState() {
+    const inputs = filterPriceInputs();
+    if (inputs.length !== 4) return null;
+    const criteria = freeFilterCriteria();
+    const min = parsePrice(inputs[0].value) || 0;
+    const maxBuy = parsePrice(inputs[3].value) || (criteria && criteria.maxBuy) || 0;
+    let next = min ? priceStepAbove(min) : 150;
+    if (maxBuy && next >= maxBuy) next = 150 < maxBuy ? 150 : 0;
+    return { inputs, criteria, min, maxBuy, next };
+  }
+  function bumpFreeMinBid() {
+    if (Date.now() < freePadLockUntil) return;
+    freePadLockUntil = Date.now() + 250;
+    const state = freeMinBidState();
+    if (!state) return;
+    if (state.criteria) state.criteria.minBid = state.next;
+    const input = state.inputs[0];
+    input.value = state.next ? String(state.next) : "";
+    ["input", "change", "blur"].forEach(type => input.dispatchEvent(new Event(type, { bubbles: true })));
+    if (state.next === 150 && state.min >= 150) showToast(L("Min bid weer op 150 (bereikte je max BIN)", "Min bid back to 150 (you reached your max BIN)"), true);
+    freePadTick();
+  }
+  function freePadTick() {
+    const show = !run && filterPriceInputs().length === 4;
+    if (!show) {
+      if (freePad) freePad.style.display = "none";
+      return;
+    }
+    if (!freePad) {
+      freePad = el("div", "pt-oh-free");
+      const toggle = el("button", "pt-oh-btn pt-oh-small pt-oh-free-toggle", "✋");
+      const main = el("button", "pt-oh-btn pt-oh-main pt-oh-free-main", "");
+      [toggle, main].forEach(button => { button.type = "button"; });
+      toggle.title = L("1-hand modus aan/uit: grote knop die de min bid 1 stap verhoogt", "One-hand mode on/off: big button that raises the min bid one step");
+      toggle.addEventListener("click", () => { setOneHand(!oneHandOn); freePadTick(); });
+      main.addEventListener("click", bumpFreeMinBid);
+      freePad.append(toggle, main);
+      document.body.appendChild(freePad);
+    }
+    freePad.style.display = "";
+    freePad.classList.toggle("pt-on", oneHandOn);
+    const main = freePad.querySelector(".pt-oh-free-main");
+    const state = freeMinBidState();
+    const text = state ? `${L("Min bid", "Min bid")} ${state.min ? priceFormat.format(state.min) : "—"} ▲` : "";
+    if (main.textContent !== text) main.textContent = text;
+    main.title = state ? L(`Volgende tik: ${state.next ? priceFormat.format(state.next) : "leeg"}. Daarna zelf op Zoeken drukken.`, `Next tap: ${state.next ? priceFormat.format(state.next) : "empty"}. Then press Search yourself.`) : "";
+  }
+  window.setInterval(() => {
+    try { freePadTick(); } catch (error) { /* filter screen not ready */ }
+  }, 400);
 
   // Keep the countdown current; during an open window, refresh snipe prices every minute.
   window.setInterval(() => {
@@ -17156,6 +17217,11 @@ body.pt-grid-mode .ui-layout-right li.listFUTItem .auction .label { display: non
 .pt-oh-small { height: 44px; font-size: 18px; padding: 0; }
 .pt-oh-main { height: 78px; font-size: 22px; background: #1d5c3c; border-color: #27d98b; color: #fff; }
 .pt-run-hand { font-size: 16px; }
+.pt-oh-free { position: fixed; z-index: 10000; right: 6px; bottom: calc(env(safe-area-inset-bottom, 0px) + 112px); display: flex; flex-direction: column; align-items: flex-end; gap: 6px; }
+.pt-oh-free-toggle { width: 44px; opacity: .75; }
+.pt-oh-free-main { display: none; width: min(200px, 56vw); }
+.pt-oh-free.pt-on .pt-oh-free-main { display: block; }
+.pt-oh-free.pt-on .pt-oh-free-toggle { opacity: 1; border-color: #27d98b; }
 
 .pt-run-btn {
   flex: 0 0 auto;

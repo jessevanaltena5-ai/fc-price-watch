@@ -2,7 +2,7 @@
 // @name         FC Price Watch
 // @namespace    local.fc.price-watch
 // @author       Altenarista
-// @version      3.8.14
+// @version      3.8.15
 // @description  FC Price Watch met FUT.GG-PC-prijzen, PC-instapdoel, duidelijke zoekwaarschuwingen, handmatige live EA-BIN-scan met conservatieve limieten, stock-lijsten en QR-overdracht naar je telefoon.
 // @match        https://www.ea.com/*ultimate-team/web-app*
 // @match        https://www.easports.com/*ultimate-team/web-app*
@@ -7545,9 +7545,41 @@ function priceWatchMain(SCRIPT_VERSION) {
     if (state.next === 150 && state.min >= 150) showToast(L("Min bid weer op 150 (bereikte je max BIN)", "Min bid back to 150 (you reached your max BIN)"), true);
     freePadTick();
   }
+  // On the search results (also "No results found"): the search filter screen under it in the Transfers stack.
+  function freeFiltersBehind() {
+    if (typeof UTMarketSearchFiltersViewController === "undefined") return null;
+    const root = getAppMain().getRootViewController();
+    const current = tabs => tabs && (typeof tabs.getCurrentViewController === "function" ? tabs.getCurrentViewController() : tabs.currentController);
+    const presented = typeof root.getPresentedViewController === "function" ? root.getPresentedViewController() : null;
+    const tabBar = findTabBarController();
+    const navs = [presented instanceof UTTabBarController ? current(presented) : presented, current(tabBar), ...((tabBar && tabBar.childViewControllers) || [])];
+    for (const nav of navs) {
+      const stack = (nav && nav.childViewControllers) || [];
+      const index = stack.findIndex(controller => controller instanceof UTMarketSearchFiltersViewController);
+      if (index >= 0 && index < stack.length - 1 && typeof nav.popToViewController === "function") return { nav, filters: stack[index] };
+    }
+    return null;
+  }
+  // Results screen: back to your filter and raise the min bid in one tap; you press Search yourself.
+  function backAndBumpFreeMinBid() {
+    if (Date.now() < freePadLockUntil) return;
+    const behind = freeFiltersBehind();
+    if (!behind) return;
+    freePadLockUntil = Date.now() + 400;
+    behind.nav.popToViewController(behind.filters, false);
+    let tries = 0;
+    const bump = () => {
+      if (filterPriceInputs().length === 4) {
+        freePadLockUntil = 0;
+        bumpFreeMinBid();
+      } else if (++tries < 15) window.setTimeout(bump, 100);
+    };
+    window.setTimeout(bump, 120);
+  }
   function freePadTick() {
-    const show = !run && filterPriceInputs().length === 4;
-    if (!show) {
+    const onFilters = !run && filterPriceInputs().length === 4;
+    const onResults = !run && !onFilters && oneHandOn && !!freeFiltersBehind();
+    if (!onFilters && !onResults) {
       if (freePad) freePad.style.display = "none";
       return;
     }
@@ -7558,17 +7590,22 @@ function priceWatchMain(SCRIPT_VERSION) {
       [toggle, main].forEach(button => { button.type = "button"; });
       toggle.title = L("1-hand modus aan/uit: grote knop die de min bid 1 stap verhoogt", "One-hand mode on/off: big button that raises the min bid one step");
       toggle.addEventListener("click", () => { setOneHand(!oneHandOn); freePadTick(); });
-      main.addEventListener("click", bumpFreeMinBid);
+      main.addEventListener("click", () => {
+        if (filterPriceInputs().length === 4) bumpFreeMinBid();
+        else backAndBumpFreeMinBid();
+      });
       freePad.append(toggle, main);
       document.body.appendChild(freePad);
     }
     freePad.style.display = "";
     freePad.classList.toggle("pt-on", oneHandOn);
+    freePad.classList.toggle("pt-results", onResults);
     const main = freePad.querySelector(".pt-oh-free-main");
-    const state = freeMinBidState();
-    const text = state ? `${L("Min bid", "Min bid")} ${state.min ? priceFormat.format(state.min) : "—"} ▲` : "";
+    const state = onFilters ? freeMinBidState() : null;
+    const text = onResults ? L("◀ Terug + bid ▲", "◀ Back + bid ▲") : state ? `${L("Min bid", "Min bid")} ${state.min ? priceFormat.format(state.min) : "—"} ▲` : "";
     if (main.textContent !== text) main.textContent = text;
-    main.title = state ? L(`Volgende tik: ${state.next ? priceFormat.format(state.next) : "leeg"}. Daarna zelf op Zoeken drukken.`, `Next tap: ${state.next ? priceFormat.format(state.next) : "empty"}. Then press Search yourself.`) : "";
+    main.title = onResults ? L("Terug naar je filter en min bid 1 stap hoger. Daarna zelf op Zoeken drukken.", "Back to your filter and min bid one step up. Then press Search yourself.")
+      : state ? L(`Volgende tik: ${state.next ? priceFormat.format(state.next) : "leeg"}. Daarna zelf op Zoeken drukken.`, `Next tap: ${state.next ? priceFormat.format(state.next) : "empty"}. Then press Search yourself.`) : "";
   }
   window.setInterval(() => {
     try { freePadTick(); } catch (error) { /* filter screen not ready */ }
@@ -17217,7 +17254,7 @@ body.pt-grid-mode .ui-layout-right li.listFUTItem .auction .label { display: non
 .pt-oh-small { height: 44px; font-size: 18px; padding: 0; }
 .pt-oh-main { height: 78px; font-size: 22px; background: #1d5c3c; border-color: #27d98b; color: #fff; }
 .pt-run-hand { font-size: 16px; }
-.pt-oh-free { position: fixed; z-index: 10000; right: 6px; bottom: calc(env(safe-area-inset-bottom, 0px) + 112px); display: flex; flex-direction: column; align-items: flex-end; gap: 6px; }
+.pt-oh-free { position: fixed; z-index: 10000; right: 6px; bottom: calc(env(safe-area-inset-bottom, 0px) + 150px); display: flex; flex-direction: column; align-items: flex-end; gap: 6px; }
 .pt-oh-free-toggle { width: 44px; opacity: .75; }
 .pt-oh-free-main { display: none; width: min(200px, 56vw); }
 .pt-oh-free.pt-on .pt-oh-free-main { display: block; }

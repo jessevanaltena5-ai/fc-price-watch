@@ -2,7 +2,7 @@
 // @name         FC Price Watch
 // @namespace    local.fc.price-watch
 // @author       Altenarista
-// @version      3.8.16
+// @version      3.8.17
 // @description  FC Price Watch met FUT.GG-PC-prijzen, PC-instapdoel, duidelijke zoekwaarschuwingen, handmatige live EA-BIN-scan met conservatieve limieten, stock-lijsten en QR-overdracht naar je telefoon.
 // @match        https://www.ea.com/*ultimate-team/web-app*
 // @match        https://www.easports.com/*ultimate-team/web-app*
@@ -5929,6 +5929,14 @@ function priceWatchMain(SCRIPT_VERSION) {
     return best && versionCost(best, tipCoins) <= FAR ? best : regular || best || versions[0] || null;
   }
 
+  // The card of a tip's promo: "(totw)"/IF = rarity 3, a promo heading or tag = EA's rarity name ("Winter Wildcards").
+  function promoVersionOf(item, version) {
+    if (!version || isHolo(version)) return false;
+    if (item.wantRarity) return version.rarity === item.wantRarity;
+    if (item.promo && item.promo.name) return item.promo.name.test(rarityName(version.rarity));
+    return false;
+  }
+
   function versionLabel(version, baseId) {
     const price = (geniePrice(version.definitionId) || {}).price;
     const kind = version.definitionId === baseId ? L("Gewoon", "Regular") : rarityName(version.rarity);
@@ -5942,10 +5950,30 @@ function priceWatchMain(SCRIPT_VERSION) {
       other.rarity === version.rarity && isHolo(other) !== isHolo(version)) || null;
   }
 
+  // Promo headings ("❄️ Winter Wildcards", "🟦 IF") and tags after a name ("Gravenberch ucl", "Gordon destined"):
+  // the player's card of that promo. name = matched on EA's rarity name; rarity 3 = TOTW/IF; regular = gold card.
+  const TIP_PROMOS = [
+    { key: "ww", label: "Winter Wildcards", words: /^(winter wildcards?|wildcards?|ww)$/, name: /winter\s*wild/i },
+    { key: "ts", label: "Thunderstruck", words: /^(thunderstruck|ts)$/, name: /thunder/i },
+    { key: "barclays", label: "Barclaysmen", words: /^(barclaysmen|barclays)$/, name: /barclays/i },
+    { key: "motm", label: "MOTM", words: /^(motm|man of the match)$/, name: /man of the match|motm/i },
+    { key: "if", label: "IF/TOTW", words: /^(if|ifs|totw|inform|in form|in forms|team of the week)$/, rarity: 3 },
+    { key: "gold", label: "Gold", words: /^(golds?|regular|base)$/, regular: true },
+    { key: "hof", label: "Hall of FUT", words: /^(hall of fut|hof)$/, name: /hall of fut/i },
+    { key: "fs", label: "Future Stars", words: /^(future stars?|fs)$/, name: /future star/i },
+    { key: "ucl", label: "UCL", words: /^(ucl|champions league|rttk)$/, name: /champions league|\bucl\b|road to the k/i },
+    { key: "destined", label: "Destined", words: /^destined$/, name: /destined/i },
+    { key: "scream", label: "Scream", words: /^scream$/, name: /scream/i }
+  ];
+  const TIP_RESET_HEADING = /^(others?|misc|rest|extra)$/;
+  const tipPromoOf = words => TIP_PROMOS.find(promo => promo.words.test(words)) || null;
+
   function parsePlayerTip(text) {
     const players = [];
     const seen = new Set();
     let skipped = 0;
+    let section = null; // promo of the current heading
+    let headings = 0;
     const platform = userPlatform();
     // 3+ lines "Name <275k" (one price, no rating) = a tip list; a single such line stays a follow-up price.
     const single = String(text || "").split(/\r?\n/).filter(line => !parseRatedPriceLine(line, platform) && parseUnratedPriceLine(line, platform, true)).length >= 3;
@@ -5964,6 +5992,15 @@ function priceWatchMain(SCRIPT_VERSION) {
       }
       if (rawLine.trim().split(/\s+/).length > 10) return; // a sentence, not a list of names
       if (DISCARD_WORD.test(rawLine)) return; // "Discard on bids" is an instruction, not a player
+      // A heading: a promo ("❄️ Winter Wildcards") sets the section, "Others" or an unknown emoji heading ends it.
+      const headingWords = plainName(rawLine.replace(/:\s*$/, ""));
+      const headingPromo = headingWords && tipPromoOf(headingWords);
+      if (headingPromo || TIP_RESET_HEADING.test(headingWords) ||
+          (/^\s*\p{Extended_Pictographic}/u.test(rawLine) && !/[,;/]/.test(rawLine) && headingWords.split(" ").length <= 4)) {
+        section = headingPromo;
+        headings++;
+        return;
+      }
       rawLine.split(/[,;/]/).forEach(part => {
         let line = part.replace(/@\w+/g, "").replace(/[•*_~`>]+/g, " ").replace(/^\s*[-–—\d.)]+\s*/, "").trim();
         // "Ngumoha (totw)": the TOTW version of the player.
@@ -5972,6 +6009,16 @@ function priceWatchMain(SCRIPT_VERSION) {
           wantRarity = 3;
           line = line.replace(/[(\[]?\btotw\b[)\]]?/ig, " ").replace(/\s+/g, " ").trim();
         }
+        // "Gravenberch ucl", "Garner scream he": a promo tag after the name; the rest of the line is dropped.
+        let promo = wantRarity ? null : section;
+        const lineWords = line.replace(/[()[\]]/g, " ").split(/\s+/).filter(Boolean);
+        const tagAt = lineWords.findIndex((word, i) => i > 0 && tipPromoOf(plainName(word)));
+        if (tagAt > 0 && !wantRarity) {
+          promo = tipPromoOf(plainName(lineWords[tagAt]));
+          line = lineWords.slice(0, tagAt).join(" ");
+        }
+        if (promo && promo.rarity) wantRarity = promo.rarity;
+        const promoFields = promo && !promo.rarity && !promo.regular ? { promo: { key: promo.key, label: promo.label, name: promo.name } } : {};
         // "Svitková 76" / "Svitková-76" / "Hato — 86": a name with the card's rating, no price.
         const withRating = line.match(/^([^\d]+?)\s*[-–—:]?\s*(\d{2})$/);
         if (withRating && +withRating[2] >= 45 && withRating[1].trim().split(/\s+/).length <= 4) {
@@ -5983,7 +6030,7 @@ function priceWatchMain(SCRIPT_VERSION) {
           }
           if (seen.has(match.player.id)) return;
           seen.add(match.player.id);
-          players.push(Object.assign(match, { raw: line, tipRating: rating, wantRarity }));
+          players.push(Object.assign(match, { raw: line, tipRating: rating, wantRarity }, promoFields));
           return;
         }
         if (!line || /\d/.test(line) || /^skip$/i.test(line)) return; // "skip" is a price column, not Oliver Skipp
@@ -5995,9 +6042,11 @@ function priceWatchMain(SCRIPT_VERSION) {
           skipped++;
           return;
         }
-        if (seen.has(match.player.id)) return;
-        seen.add(match.player.id);
-        players.push(Object.assign(match, { wantRarity }));
+        // The same player under two promos ("Diaz" IF and "Díaz" Barclaysmen) = two cards.
+        const seenKey = promo ? `${match.player.id}|${promo.key}` : match.player.id;
+        if (seen.has(seenKey)) return;
+        seen.add(seenKey);
+        players.push(Object.assign(match, { wantRarity, raw: promo ? `${line} · ${promo.label}` : match.raw }, promoFields));
       });
     });
     // "Discard on bids" / "at discard": bid list at the quick-sell value (see playerMax).
@@ -6009,7 +6058,7 @@ function priceWatchMain(SCRIPT_VERSION) {
       massBid = { pct: pct && +pct[1] > 0 && +pct[1] < 90 ? +pct[1] : MASS_BID_DEFAULT_PCT,
         sellAll: /\bsell\s+(instant|straight|right away|direct)/i.test(all) };
     }
-    return { players, skipped, platform, windows: parseWindows(text), discard: DISCARD_WORD.test(all), massBid };
+    return { players, skipped, platform, windows: parseWindows(text), discard: DISCARD_WORD.test(all), massBid, promoHeadings: headings, promos: players.some(item => item.promo || item.wantRarity) };
   }
 
   // --- Inventory: what you own per rule, what it cost, what it's worth ----------
@@ -14640,12 +14689,15 @@ function priceWatchMain(SCRIPT_VERSION) {
           let player = index.find(entry => String(entry.id) === select.value);
           if (!player) return;
           // First time: also the name lookalikes, and switch to one that has a card with the tip rating.
-          const pool = firstLoad && item.tipRating ? [player, ...(item.lookalikes || []).filter(entry => entry.id !== player.id)] : [player];
+          // A promo tip without rating ("Hernández" under Winter Wildcards): the lookalike that has that promo card.
+          const promoTip = !item.tipRating && (item.promo || item.wantRarity);
+          const pool = firstLoad && item.tipRating ? [player, ...(item.lookalikes || []).filter(entry => entry.id !== player.id)]
+            : firstLoad && promoTip ? [player, ...(item.candidates || []).filter(entry => entry.id !== player.id).slice(0, 5)] : [player];
           firstLoad = false;
           const chosenId = select.value;
           const byPlayer = await cardVersionsMany(pool.map(entry => entry.id));
           if (select.value !== chosenId) return; // another player was chosen meanwhile
-          const hasRating = entry => (byPlayer.get(entry.id) || []).some(version => version.rating === item.tipRating);
+          const hasRating = entry => (byPlayer.get(entry.id) || []).some(version => promoTip ? promoVersionOf(item, version) : version.rating === item.tipRating);
           const withRating = pool.filter(hasRating);
           // Several lookalikes with such a card: the one whose Genie price fits the tip ("Martin-85 <86" is not
           // Emiliano Martínez's 3.600 regular card). The name match itself gets a small head start.
@@ -14671,9 +14723,19 @@ function priceWatchMain(SCRIPT_VERSION) {
           if (select.value !== String(player.id)) return;
           // No rating in the tip: the regular card, unless the tip price is far from it and another version fits.
           // "(totw)": the TOTW version (the highest one if there are several).
-          const wanted = item.wantRarity ? versions.filter(version => version.rarity === item.wantRarity && !isHolo(version) &&
+          // A promo heading/tag ("Winter Wildcards", "ucl"): that promo's card (EA's rarity name), the highest one.
+          const wanted = item.wantRarity || item.promo ? versions.filter(version => promoVersionOf(item, version) &&
             (!item.tipRating || version.rating === item.tipRating)).sort((a, b) => b.rating - a.rating)[0] : null;
-          const pick = wanted || (item.tipRating ? pickVersion(versions, item.tipRating, parsePrice(maxInput.value) || item.fitCoins)
+          if (item.promo && !wanted) {
+            // No card with that promo name found: check by hand (orange), regular card stays unpicked.
+            item.status = "maybe";
+            row.className = "pt-match-maybe";
+            versionSelect.title = L(`Geen ${item.promo.label}-kaart gevonden: kies zelf de versie`, `No ${item.promo.label} card found: pick the version yourself`);
+          }
+          // Promo not found by name: the best special (not the regular card, not TOTW), orange so it gets checked.
+          const specialFallback = item.promo && !wanted && !item.tipRating
+            ? versions.filter(version => version.definitionId !== player.id && version.rarity !== 3 && !isHolo(version)).sort((a, b) => b.rating - a.rating)[0] : null;
+          const pick = wanted || specialFallback || (item.tipRating ? pickVersion(versions, item.tipRating, parsePrice(maxInput.value) || item.fitCoins)
             : pickUnratedVersion(versions, player.id, parsePrice(maxInput.value) || item.fitCoins, item.special));
           versionState.playerId = player.id;
           versionState.versions = versions;
@@ -14741,7 +14803,7 @@ function priceWatchMain(SCRIPT_VERSION) {
       })();
 
       const nameInput = el("input", "pt-target-input pt-stock-name");
-      nameInput.value = `${parsed.massBid ? "🎯 Mass bid" : "Snipe"} ${new Date(parsed.windows.length ? parsed.windows[0].start : Date.now()).toLocaleDateString("nl-NL", { day: "2-digit", month: "2-digit" })}`;
+      nameInput.value = `${parsed.massBid ? "🎯 Mass bid" : parsed.promos ? "Promo's" : "Snipe"} ${new Date(parsed.windows.length ? parsed.windows[0].start : Date.now()).toLocaleDateString("nl-NL", { day: "2-digit", month: "2-digit" })}`;
       const actions = el("div", "pt-stock-actions");
       const save = el("button", "pt-watch-refresh", L("Opslaan als snipe-lijst", "Save as snipe list"));
       const back = el("button", "pt-link-btn", L("← Terug", "← Back"));
@@ -14802,7 +14864,7 @@ function priceWatchMain(SCRIPT_VERSION) {
       const recognised = parsed.players.filter(item => item.status === "sure").length;
       const doubtful = parsed.players.filter(item => item.status === "maybe").length;
       const summary = el("div", "pt-stock-summary", L(`${parsed.players.length} spelers gevonden · ${recognised} zeker · ${doubtful} twijfel (oranje)`, `${parsed.players.length} players found · ${recognised} certain · ${doubtful} doubtful (orange)`) +
-        (parsed.skipped ? L(` · ${parsed.skipped} regel(s) zonder speler overgeslagen`, ` · ${parsed.skipped} line(s) without a player skipped`) : "") + L(" · gewone kaart, duurste eerst. ", " · regular card, most expensive first. ") +
+        (parsed.skipped ? L(` · ${parsed.skipped} regel(s) zonder speler overgeslagen`, ` · ${parsed.skipped} line(s) without a player skipped`) : "") + (parsed.promos ? L(" · promo-kaart per kopje/tag (oranje = zelf versie checken). ", " · promo card per heading/tag (orange = check the version). ") : L(" · gewone kaart, duurste eerst. ", " · regular card, most expensive first. ")) +
         (parsed.massBid && !parsed.discard ? L(`🎯 Mass bid-tip: wordt een biedlijst, max bod = laagste BIN − ${parsed.massBid.pct}%${parsed.massBid.sellAll ? " · alles direct verkopen" : ""}. `, `🎯 Mass bid tip: becomes a bid list, max bid = lowest BIN − ${parsed.massBid.pct}%${parsed.massBid.sellAll ? " · sell everything instantly" : ""}. `) : "") +
         (parsed.discard ? L("🗑️ Discard-tip: bied-lijst, max bod = quick-sell-waarde van de rating (goud nooit onder 600, de laagste marktprijs); duurdere kaarten (> quick-sell + 200) prijs − 150. ", "🗑️ Discard tip: bid list, max bid = quick-sell value of the rating (gold never below 600, the lowest market price); more expensive cards (> quick-sell + 200) price − 150. ") : ""));
       summary.appendChild(switchLink(false));
@@ -14834,7 +14896,10 @@ function priceWatchMain(SCRIPT_VERSION) {
         const asFodder = parseFodderTip(area.value);
         const asFilters = parseFilterTip(area.value);
         // Rating-based fodder prices ("87s <6 / <6.5").
-        if (asPlayers.massBid && asPlayers.players.length >= 3) {
+        if (asPlayers.promoHeadings >= 2 && asPlayers.players.length >= 5) {
+          // Names under promo headings ("❄️ Winter Wildcards", "🟦 IF"): a list of those promo cards.
+          showPlayerReviewStep(asPlayers);
+        } else if (asPlayers.massBid && asPlayers.players.length >= 3) {
           // A mass-bid tip with a player list: a bid list (max bid = BIN − the tip's %).
           showPlayerReviewStep(asPlayers);
         } else if (asPlayers.players.filter(item => item.priced).length >= 2) {

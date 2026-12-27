@@ -2,7 +2,7 @@
 // @name         FC Price Watch
 // @namespace    local.fc.price-watch
 // @author       Altenarista
-// @version      3.8.18
+// @version      3.8.19
 // @description  FC Price Watch met FUT.GG-PC-prijzen, PC-instapdoel, duidelijke zoekwaarschuwingen, handmatige live EA-BIN-scan met conservatieve limieten, stock-lijsten en QR-overdracht naar je telefoon.
 // @match        https://www.ea.com/*ultimate-team/web-app*
 // @match        https://www.easports.com/*ultimate-team/web-app*
@@ -2538,8 +2538,60 @@ function priceWatchMain(SCRIPT_VERSION) {
     const push = el("button", "pt-watch-refresh", "📲");
     push.type = "button";
     push.title = L("Pushmelding op je telefoon (ntfy) als een speler op doel zit, ook als hij vergrendeld is", "Push notification on your phone (ntfy) when a player is at target, even if he is locked");
+    // 📉 All targets (or the ☑ picked players) at X% under the current price, in one go.
+    const drop = el("button", "pt-watch-refresh", "📉 %");
+    drop.type = "button";
+    drop.title = L("Doelprijs van alle spelers (of alleen de ☑ aangevinkte) op X% onder de huidige prijs zetten", "Set the target of all players (or only the ☑ ticked ones) to X% under the current price");
+    const dropPanel = el("div", "pt-watch-actions");
+    dropPanel.style.display = "none";
+    const dropInput = el("input", "pt-target-input");
+    dropInput.inputMode = "decimal";
+    dropInput.style.width = "48px";
+    const dropApply = el("button", "pt-watch-refresh pt-primary", L("Toepassen", "Apply"));
+    dropApply.type = "button";
+    const dropInfo = el("span", "pt-muted");
+    const showDropInfo = () => {
+      const picked = getRunPicks().size;
+      dropInfo.textContent = picked ? L(`% onder huidige prijs · ${picked} aangevinkte speler(s)`, `% under the current price · ${picked} ticked player(s)`)
+        : L(`% onder huidige prijs · alle ${getWatch().length} spelers`, `% under the current price · all ${getWatch().length} players`);
+    };
+    dropPanel.append(el("span", "pt-stock-level-name", L("📉 Doel", "📉 Target")), dropInput, dropInfo, dropApply);
+    drop.addEventListener("click", () => {
+      const open = dropPanel.style.display === "none";
+      dropPanel.style.display = open ? "" : "none";
+      if (open) {
+        dropInput.value = String(dropPctSetting());
+        showDropInfo();
+        dropInput.focus();
+      }
+    });
+    dropApply.addEventListener("click", () => {
+      const pct = parseFloat(String(dropInput.value).replace(",", "."));
+      if (!(pct > 0 && pct < 90)) {
+        showToast(L("Vul een % tussen 1 en 89 in.", "Enter a % between 1 and 89."), false);
+        return;
+      }
+      saveDropPct(pct);
+      const picked = getRunPicks();
+      let set = 0;
+      let missing = 0;
+      getWatch().forEach(entry => {
+        if (picked.size && !picked.has(entry.definitionId)) return;
+        const now = (geniePrice(entry.definitionId, entry.resourceId) || {}).price;
+        if (!now) {
+          missing++;
+          return;
+        }
+        entry.target = roundDownToStep(now * (1 - pct / 100));
+        set++;
+      });
+      saveWatch();
+      dropPanel.style.display = "none";
+      showToast(L(`📉 ${set} doel(en) op ${pct}% onder de huidige prijs`, `📉 ${set} target(s) at ${pct}% under the current price`) +
+        (missing ? L(` · ${missing} zonder prijs overgeslagen`, ` · ${missing} without a price skipped`) : ""), true);
+    });
     const actions = el("div", "pt-watch-actions");
-    actions.append(walk, oneClick, chime, push, transfer, refresh);
+    actions.append(walk, oneClick, chime, drop, push, transfer, refresh);
     const pushPanel = buildPushPanel();
     pushPanel.style.display = "none";
     push.addEventListener("click", () => {
@@ -2547,7 +2599,7 @@ function priceWatchMain(SCRIPT_VERSION) {
       pushPanel.style.display = open ? "" : "none";
       if (open) pushPanel.__ptOpen();
     });
-    toolbar.append(heading, actions);
+    toolbar.append(heading, actions, dropPanel);
     const transferPanel = buildTransferPanel();
     transferPanel.style.display = "none";
     transfer.addEventListener("click", () => {
@@ -4332,6 +4384,16 @@ function priceWatchMain(SCRIPT_VERSION) {
   // filter, shows per auction whether your bid still fits, and fills the sell price when you list.
   const MASS_BID_DEFAULT_PCT = 15;
   const DROP_ALARM_DEFAULT_PCT = 25; // 📉 target under the current price for tips without prices
+  const DROP_PCT_KEY = "pt_drop_pct_v1"; // last 📉 % used (tip review + Spelers tab)
+  function dropPctSetting() {
+    try {
+      const value = parseFloat(localStorage.getItem(DROP_PCT_KEY));
+      return value > 0 && value < 90 ? value : DROP_ALARM_DEFAULT_PCT;
+    } catch (_) { return DROP_ALARM_DEFAULT_PCT; }
+  }
+  function saveDropPct(value) {
+    try { localStorage.setItem(DROP_PCT_KEY, String(value)); } catch (_) { /* this session only */ }
+  }
   const MASS_BID_WATCH_MAX = 50;
   const MASS_BID_HOT_SECONDS = 30;
 
@@ -14623,7 +14685,7 @@ function priceWatchMain(SCRIPT_VERSION) {
       dropCheck.checked = !!parsed.promos;
       const dropPct = el("input", "pt-target-input");
       dropPct.inputMode = "numeric";
-      dropPct.value = String(DROP_ALARM_DEFAULT_PCT);
+      dropPct.value = String(dropPctSetting());
       dropPct.style.width = "48px";
       dropPct.addEventListener("input", () => { dropCheck.checked = !!parseFloat(dropPct.value); });
       dropLabel.append(dropCheck, el("span", "pt-stock-level-name", L("📉 Doel", "📉 Target")), dropPct,
@@ -14870,6 +14932,7 @@ function priceWatchMain(SCRIPT_VERSION) {
             player.dropFrom = now;
             dropSet++;
           });
+          saveDropPct(dropValue);
         }
         const price = player => player.fixedMax || (geniePrice(player.definitionId) || { price: 0 }).price;
         players.sort((a, b) => price(b) - price(a)); // higher cost cards first

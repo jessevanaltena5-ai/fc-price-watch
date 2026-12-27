@@ -2,7 +2,7 @@
 // @name         FC Price Watch
 // @namespace    local.fc.price-watch
 // @author       Altenarista
-// @version      3.8.17
+// @version      3.8.18
 // @description  FC Price Watch met FUT.GG-PC-prijzen, PC-instapdoel, duidelijke zoekwaarschuwingen, handmatige live EA-BIN-scan met conservatieve limieten, stock-lijsten en QR-overdracht naar je telefoon.
 // @match        https://www.ea.com/*ultimate-team/web-app*
 // @match        https://www.easports.com/*ultimate-team/web-app*
@@ -4331,6 +4331,7 @@ function priceWatchMain(SCRIPT_VERSION) {
   // (else the FUT.GG PC price). The script never searches, watches, bids or lists; it prepares the
   // filter, shows per auction whether your bid still fits, and fills the sell price when you list.
   const MASS_BID_DEFAULT_PCT = 15;
+  const DROP_ALARM_DEFAULT_PCT = 25; // 📉 target under the current price for tips without prices
   const MASS_BID_WATCH_MAX = 50;
   const MASS_BID_HOT_SECONDS = 30;
 
@@ -14614,7 +14615,22 @@ function priceWatchMain(SCRIPT_VERSION) {
         holoMode = holoCheck.checked;
         rows.forEach(row => row.applyHolo());
       });
+      // Drop alarm (tips without prices, "20-30% drops on OOP cards"): target = current price − X%, on the Spelers tab
+      // with pling + phone notification when the price feed gets there.
+      const dropLabel = el("label", "pt-stock-level");
+      const dropCheck = el("input");
+      dropCheck.type = "checkbox";
+      dropCheck.checked = !!parsed.promos;
+      const dropPct = el("input", "pt-target-input");
+      dropPct.inputMode = "numeric";
+      dropPct.value = String(DROP_ALARM_DEFAULT_PCT);
+      dropPct.style.width = "48px";
+      dropPct.addEventListener("input", () => { dropCheck.checked = !!parseFloat(dropPct.value); });
+      dropLabel.append(dropCheck, el("span", "pt-stock-level-name", L("📉 Doel", "📉 Target")), dropPct,
+        el("span", "pt-muted", L("% onder huidige prijs (kaarten zonder prijs in de tip) · melding als de prijs zo ver zakt",
+          "% under the current price (cards without a tip price) · alert when the price drops that far")));
       settings.append(windows.element, profitLabelEl, holoLabel);
+      if (!parsed.players.every(item => item.priced)) settings.appendChild(dropLabel);
 
       // Players
       const table = el("table", "pt-watch-table pt-stock-review");
@@ -14838,6 +14854,23 @@ function priceWatchMain(SCRIPT_VERSION) {
           message.textContent = L("Kies minstens één speler.", "Pick at least one player.");
           return;
         }
+        // 📉 Target = current price − X% for cards without a price of their own.
+        let dropSet = 0;
+        let dropMissing = 0;
+        const dropValue = parseFloat(String(dropPct.value).replace(",", "."));
+        if (dropCheck.checked && dropValue > 0 && dropValue < 90 && settings.contains(dropLabel)) {
+          players.forEach(player => {
+            if (player.fixedMax || player.holo) return;
+            const now = (geniePrice(player.definitionId) || {}).price;
+            if (!now) {
+              dropMissing++;
+              return;
+            }
+            player.fixedMax = roundDownToStep(now * (1 - dropValue / 100));
+            player.dropFrom = now;
+            dropSet++;
+          });
+        }
         const price = player => player.fixedMax || (geniePrice(player.definitionId) || { price: 0 }).price;
         players.sort((a, b) => price(b) - price(a)); // higher cost cards first
         const profitValue = profit.value.trim() === "" ? null : Number(profit.value.replace(",", "."));
@@ -14856,7 +14889,9 @@ function priceWatchMain(SCRIPT_VERSION) {
         });
         saveStock();
         const added = addPlayersToWatch(players);
-        showToast(L(`Snipe-lijst opgeslagen · ${added} speler(s) ook op de Spelers-tab gezet`, `Snipe list saved · ${added} player(s) also added to the Players tab`), true);
+        showToast(L(`Snipe-lijst opgeslagen · ${added} speler(s) ook op de Spelers-tab gezet`, `Snipe list saved · ${added} player(s) also added to the Players tab`) +
+          (dropSet ? L(` · 📉 ${dropSet} doel(en) ${dropValue}% onder nu`, ` · 📉 ${dropSet} target(s) ${dropValue}% under now`) : "") +
+          (dropMissing ? L(` · ${dropMissing} zonder prijs (geen doel)`, ` · ${dropMissing} without a price (no target)`) : ""), true);
         importPanel.style.display = "none";
       });
       actions.append(el("span", "pt-muted", L("Naam", "Name")), nameInput, save, back, message);

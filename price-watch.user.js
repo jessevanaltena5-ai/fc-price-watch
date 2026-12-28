@@ -2,7 +2,7 @@
 // @name         FC Price Watch
 // @namespace    local.fc.price-watch
 // @author       Altenarista
-// @version      3.8.19
+// @version      3.8.20
 // @description  FC Price Watch met FUT.GG-PC-prijzen, PC-instapdoel, duidelijke zoekwaarschuwingen, handmatige live EA-BIN-scan met conservatieve limieten, stock-lijsten en QR-overdracht naar je telefoon.
 // @match        https://www.ea.com/*ultimate-team/web-app*
 // @match        https://www.easports.com/*ultimate-team/web-app*
@@ -11310,6 +11310,34 @@ function priceWatchMain(SCRIPT_VERSION) {
     if (marketTurn(platform).level === "confirmed") return null;
     return { s6: mk ? mk.s6 : null, worst: last.s6, since: last.at, live: false };
   }
+  // Bottom + rise since then, shown under the "falling hard" / "crashing" line (information only: no buy rule
+  // uses it). Medians of 1 h (3+ points), so one odd point is no bottom and no recovery; bottom = the lowest of
+  // the last 8 h. null = index too old or too thin.
+  function marketRebound(platform) {
+    const set = getMarket()[futbinPlatform(platform)];
+    const live = set && set.live;
+    if (!live || live.length < 8 || Date.now() - set.at > 3 * 3600000) return null;
+    const H = 3600000;
+    const lastT = live[live.length - 1][0];
+    const hour = T => {
+      const points = live.filter(([x]) => x > T - H && x <= T);
+      if (points.length < 3) return null;
+      const sorted = points.map(p => p[1]).sort((a, b) => a - b);
+      const mid = Math.floor(sorted.length / 2);
+      return { points, value: sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2 };
+    };
+    const now = hour(lastT);
+    let low = null;
+    live.forEach(([x]) => {
+      if (x < lastT - 8 * H) return;
+      const at = hour(x);
+      if (at && (!low || at.value < low.value)) low = at;
+    });
+    if (!now || !low) return null;
+    const lowT = low.points.reduce((a, b) => (b[1] < a[1] ? b : a))[0];
+    const rise = now.value / low.value - 1;
+    return { now: now.value, low: low.value, lowT, rise, at: set.at, level: rise >= 0.05 ? "up" : rise >= 0.02 ? "bit" : "none" };
+  }
   // Was the smoothed 6 h change (as in marketStats) 0 or higher at any 15-min step after `since`?
   function marketUpSince(key, since) {
     const set = getMarket()[key];
@@ -13744,6 +13772,19 @@ function priceWatchMain(SCRIPT_VERSION) {
       clockChip.title = clock.title;
       verdictBox.appendChild(clockChip);
       status.appendChild(verdictBox);
+      const rebound = haveData && (crashNow || fallNow || fallIgnored) ? marketRebound(state.platform) : null;
+      if (rebound) {
+        const old = Date.now() - rebound.at > MARKET_STALE_MS ? L(` (index van ${formatTime(rebound.at)})`, ` (index of ${formatTime(rebound.at)})`) : "";
+        const numbers = L(`bodem ${formatTime(rebound.lowT)}: ${rebound.low.toFixed(1)} → nu ${rebound.now.toFixed(1)} (${flipPct(rebound.rise * 100, 1)})`,
+          `bottom ${formatTime(rebound.lowT)}: ${rebound.low.toFixed(1)} → now ${rebound.now.toFixed(1)} (${flipPct(rebound.rise * 100, 1)})`);
+        const text = rebound.level === "up" ? L("↗ Herstelt, nog niet zeker", "↗ Recovering, not certain yet") : rebound.level === "bit" ? L("↗ Herstelt een beetje", "↗ Recovering a little") : L("➡ Nog geen herstel", "➡ No recovery yet");
+        const reboundBox = el("div", `pt-fx-verdict pt-fx-verdict-${rebound.level === "none" ? "calm" : "maybe"}`, `${text} · ${numbers}${old}`);
+        const why = L("FUTBIN-index, middelste waarde per uur. Bodem = laagste uur van de laatste 8 uur. Alleen info: de koopregels veranderen niet.",
+          "FUTBIN index, middle value per hour. Bottom = lowest hour of the last 8 hours. Information only: the buy rules don't change.");
+        reboundBox.title = why;
+        detailLines.push(`${text}: ${why}`);
+        status.appendChild(reboundBox);
+      }
       if (summary || detailLines.length) {
         const line = el("div", "pt-fx-summary", summary);
         line.append(" · ", futggTickChip());

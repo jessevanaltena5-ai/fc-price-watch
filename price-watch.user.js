@@ -2,7 +2,7 @@
 // @name         FC Price Watch
 // @namespace    local.fc.price-watch
 // @author       Altenarista
-// @version      3.8.20
+// @version      3.8.21
 // @description  FC Price Watch met FUT.GG-PC-prijzen, PC-instapdoel, duidelijke zoekwaarschuwingen, handmatige live EA-BIN-scan met conservatieve limieten, stock-lijsten en QR-overdracht naar je telefoon.
 // @match        https://www.ea.com/*ultimate-team/web-app*
 // @match        https://www.easports.com/*ultimate-team/web-app*
@@ -5789,6 +5789,28 @@ function priceWatchMain(SCRIPT_VERSION) {
     return { name: match[1].trim(), rating, ...pickTipColumn(columns, platform) };
   }
 
+  // "King 87 - 16-19k / 15-17", "Van der vaart 88 - 13-14k both", "Valencia 89 200-215 both (riskier)": the
+  // rating after a space, then a price or a range per platform. A range: its top is the max BIN (as in club tips).
+  const SPACED_PRICE_LINE = /^([^\d]+?)\s+(\d{2})(?:\s*[-–—:]\s*|\s+)([<≤~]?\s*\d.*|skip\b.*)$/i;
+  const SPACED_PRICE_COLUMN = /^(?:skip|[<≤~]?\s*(?:(\d+(?:[.,]\d+)?)\s*k?\s*[-–—]\s*)?(\d+(?:[.,]\d+)?)\s*k?)\s*(both|pc|console|ps[45]?|xbox)?$/i;
+
+  function parseSpacedPriceLine(rawLine, platform) {
+    if (PRICE_LINE.test(rawLine)) return null; // about quality, not a player
+    const match = rawLine.replace(/@\w+/g, " ").replace(/[•*_`>]+/g, " ").replace(/\(.*?\)/g, " ").trim().match(SPACED_PRICE_LINE);
+    if (!match) return null;
+    const name = match[1].trim();
+    const rating = +match[2];
+    if (rating < 45 || name.split(/\s+/).length > 4 || matchLeague(name)) return null;
+    const columns = match[3].split("/").map(column => column.trim());
+    if (columns.length > 2) return null;
+    const tops = columns.map(column => {
+      const parts = column.match(SPACED_PRICE_COLUMN);
+      return parts && `${parts[2] || "skip"} ${parts[3] || ""}`.trim();
+    });
+    if (tops.some(top => !top) || tops.every(top => /^skip/i.test(top))) return null;
+    return { name, rating, ...pickTipColumn(tops, platform) };
+  }
+
   // The price for your platform out of "console / pc" columns.
   function pickTipColumn(columns, platform) {
     const markOf = column => (/\bpc\b|\dpc\b/i.test(column) ? "pc" : /console|ps[45]?|xbox/i.test(column) ? "console" : null);
@@ -6039,9 +6061,9 @@ function priceWatchMain(SCRIPT_VERSION) {
     let headings = 0;
     const platform = userPlatform();
     // 3+ lines "Name <275k" (one price, no rating) = a tip list; a single such line stays a follow-up price.
-    const single = String(text || "").split(/\r?\n/).filter(line => !parseRatedPriceLine(line, platform) && parseUnratedPriceLine(line, platform, true)).length >= 3;
+    const single = String(text || "").split(/\r?\n/).filter(line => !parseRatedPriceLine(line, platform) && !parseSpacedPriceLine(line, platform) && parseUnratedPriceLine(line, platform, true)).length >= 3;
     String(text || "").split(/\r?\n/).forEach(rawLine => {
-      const rated = parseRatedPriceLine(rawLine, platform) || parseUnratedPriceLine(rawLine, platform, single);
+      const rated = parseRatedPriceLine(rawLine, platform) || parseSpacedPriceLine(rawLine, platform) || parseUnratedPriceLine(rawLine, platform, single);
       if (rated) {
         const match = rated.rating ? matchRatedPlayer(rated.name, rated.rating) : matchPlayer(rated.name);
         if (!match.player) {
@@ -6053,6 +6075,7 @@ function priceWatchMain(SCRIPT_VERSION) {
         players.push(Object.assign(match, { raw: rawLine.trim(), fixedMax: rated.coins, skip: rated.skip, priced: true, tipRating: rated.rating, fitCoins: rated.fitCoins, special: !!rated.special, wantRarity: rated.wantRarity || null }));
         return;
       }
+      if (/^\s*(?:pc|console|ps[45]?|xbox)\s*[\/|]\s*(?:pc|console|ps[45]?|xbox)\s*:?\s*$/i.test(rawLine)) return; // "Console / PC": the column names
       if (rawLine.trim().split(/\s+/).length > 10) return; // a sentence, not a list of names
       if (DISCARD_WORD.test(rawLine)) return; // "Discard on bids" is an instruction, not a player
       // A heading: a promo ("❄️ Winter Wildcards") sets the section, "Others" or an unknown emoji heading ends it.

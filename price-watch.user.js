@@ -2,7 +2,7 @@
 // @name         FC Price Watch
 // @namespace    local.fc.price-watch
 // @author       Altenarista
-// @version      3.8.21
+// @version      3.8.22
 // @description  FC Price Watch met FUT.GG-PC-prijzen, PC-instapdoel, duidelijke zoekwaarschuwingen, handmatige live EA-BIN-scan met conservatieve limieten, stock-lijsten en QR-overdracht naar je telefoon.
 // @match        https://www.ea.com/*ultimate-team/web-app*
 // @match        https://www.easports.com/*ultimate-team/web-app*
@@ -13922,6 +13922,13 @@ function priceWatchMain(SCRIPT_VERSION) {
         const noPrice = !(calc.buy > 0);
         const nowCell = num(money(item.now), `pt-m-v pt-flip-now${calc.status === "buy" ? " pt-fx-at" : ""}`, ft("h_now"));
         nowCell.title = nowTitle(item);
+        // Now at or under Buy ≤ (with profit): a filled green price + green outline, whatever the score or signal
+        // colour. Display only: the row keeps its own 🟢/🟡/🟠 edge and warnings.
+        if (!noPrice && item.now > 0 && item.now <= calc.buy && calc.profit > 0) {
+          tr.classList.add("pt-flip-under");
+          nowCell.textContent = "";
+          nowCell.appendChild(el("span", "pt-fx-under", money(item.now)));
+        }
         const profitCell = num(noPrice ? "—" : signed(calc.profit), "pt-m-v " + (noPrice ? "pt-muted" : calc.profit > 0 ? "pt-flip-plus" : "pt-flip-minus"), ft("h_profit"));
         profitCell.title = noPrice ? "" : `${ft("profitTitle", { buy: money(calc.buy), sell: money(calc.sell) })} · ${calc.pct.toFixed(1)}%`;
         // 24 h and 6 h: FUT.GG momentum, or fodder.gg (24 h change / history, 6 h from the hourly points).
@@ -17667,6 +17674,9 @@ body.pt-grid-mode .ui-layout-right li.listFUTItem .auction .label { display: non
 .pt-flip-card .pt-flip-row-near td:first-child { box-shadow: inset 3px 0 0 #f5c451; }
 .pt-flip-card .pt-flip-row-risk td:first-child { box-shadow: inset 3px 0 0 #ff9f5a; }
 .pt-flip-card .pt-flip-row-buy td { background: rgba(47, 227, 154, .045); }
+.pt-flip-card .pt-fx-under { display: inline-block; padding: 2px 7px; border-radius: 7px; background: #2fe39a; color: #06281a; font-weight: 800; white-space: nowrap; }
+.pt-flip-card .pt-fx-under::before { content: "✓ "; }
+.pt-flip-card tr.pt-flip-under > td { border-top: 1px solid rgba(47, 227, 154, .55); border-bottom: 1px solid rgba(47, 227, 154, .55); }
 .pt-flip-card .pt-fx-score { display: inline-flex; align-items: center; gap: 7px; }
 .pt-flip-card .pt-fx-score b.pt-opp { all: unset; font-weight: 800; font-size: 13.5px; min-width: 20px; text-align: right; font-variant-numeric: tabular-nums; color: #e8eef9; }
 .pt-flip-card .pt-fx-scorebar { width: 54px; height: 6px; border-radius: 999px; background: rgba(255, 255, 255, .08); overflow: hidden; display: inline-block; }
@@ -18138,6 +18148,9 @@ button.pt-hk-x:hover { color: #ff6b7d; background: rgba(255, 107, 125, .1); }
   .pt-flip-card tr.pt-flip-row-near { border-left-color: #f5c451; }
   .pt-flip-card tr.pt-flip-row-risk { border-left-color: #ff9f5a; }
   .pt-flip-card tr.pt-flip-row-skip { border-left-color: #ff7070; opacity: .8; }
+  .pt-flip-card tr.pt-flip-under { border-top-color: rgba(47, 227, 154, .7); border-right-color: rgba(47, 227, 154, .7); border-bottom-color: rgba(47, 227, 154, .7); }
+  .pt-flip-card .pt-fx-under { padding: 1px 4px; font-size: 14px; }
+  .pt-flip-card .pt-fx-under::before { content: none; }
   .pt-flip-card tr.pt-flip-row.pt-flip-open { margin-bottom: 0; border-radius: 14px 14px 0 0; background: rgba(76, 180, 255, .08); }
   .pt-flip-card tr.pt-flip-row > td { display: block; width: auto; height: auto; padding: 0; border: 0 !important; background: none !important; box-shadow: none !important; white-space: nowrap; }
   .pt-flip-card tr.pt-flip-row > td.pt-col-tick { order: 0; flex: 0 0 26px; }

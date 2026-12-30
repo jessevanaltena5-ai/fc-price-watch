@@ -2,7 +2,7 @@
 // @name         FC Price Watch
 // @namespace    local.fc.price-watch
 // @author       Altenarista
-// @version      3.8.24
+// @version      3.8.25
 // @description  FC Price Watch met FUT.GG-PC-prijzen, PC-instapdoel, duidelijke zoekwaarschuwingen, handmatige live EA-BIN-scan met conservatieve limieten, stock-lijsten en QR-overdracht naar je telefoon.
 // @match        https://www.ea.com/*ultimate-team/web-app*
 // @match        https://www.easports.com/*ultimate-team/web-app*
@@ -1500,7 +1500,7 @@ function priceWatchMain(SCRIPT_VERSION) {
 
   // --- Lowest market price: explicit user action only, with conservative request limits ---
   // This uses EA's live transfer-market search endpoint. It is never run on page load, on a timer,
-  // or as part of the background FUT.GG feed. EA publishes no fixed safe request limit; these are
+  // or as part of the background FUT.GG feed (only exception: 🎯 Auto search, off by default, see autoSearchHits). EA publishes no fixed safe request limit; these are
   // intentionally strict local guardrails, not a guarantee against market restrictions.
 
   const MARKET_KEY = "pt_market_v1";
@@ -1909,7 +1909,7 @@ function priceWatchMain(SCRIPT_VERSION) {
   }
 
   // ---------------------------------------------------------------------------
-  // Transfer market: prepares the filters only, never runs a search
+  // Transfer market: prepares the filters only; the one search it runs itself is 🎯 Auto search
   // ---------------------------------------------------------------------------
 
   const SEARCH_TITLE = L("Transfermarkt voorbereiden: speler + rarity + max BIN = instapdoel (Shift+klik: zonder max BIN). Zoeken doe je zelf.", "Preparing transfer market: player + rarity + max BIN = entry target (Shift+click: without max BIN). You do the search yourself.");
@@ -2349,6 +2349,7 @@ function priceWatchMain(SCRIPT_VERSION) {
     document.body.appendChild(toast);
     toast.addEventListener("click", () => toast.remove());
     window.setTimeout(() => toast.remove(), 8000);
+    return toast;
   }
 
   // ---------------------------------------------------------------------------
@@ -2398,13 +2399,106 @@ function priceWatchMain(SCRIPT_VERSION) {
     });
   }
 
+  function otherVersionPrice(definitionId, found) {
+    const id = Number(definitionId);
+    return !!(found && found._futgg && id > 0xFFFFFF && Number(found._futggId) === (id & 0xFFFFFF));
+  }
+
+  // 🎯 Auto search (3.8.25, user request): a player reaches your target → one EA search for that card, through
+  // EA's own search screen. 💰 Cheapest then selects the lowest Buy Now; you press Buy Now yourself. Never buys.
+  // Off by default and per device, so not every open pc/phone searches at once. One search per alert, no
+  // repeats, and within the same limits as "Lowest price" (3 per 10 min, 6 per hour, same card 15 min).
+  const AUTO_SEARCH_KEY = "pt_auto_search_v1"; // "on" = search on this device
+  const AUTO_SEARCH_QUIET_MS = 2000; // don't change the screen under your finger
+  const AUTO_SEARCH_WAIT_MS = 20000;
+  let autoSearchBusy = false;
+  let lastUserInput = 0;
+  ["pointerdown", "keydown"].forEach(type => document.addEventListener(type, event => { if (event.isTrusted) lastUserInput = Date.now(); }, { capture: true, passive: true }));
+
+  function autoSearchOn() {
+    try { return localStorage.getItem(AUTO_SEARCH_KEY) === "on"; } catch (_) { return false; }
+  }
+
+  // Max BIN for the search: just above the alert price, never above your target. Not the target itself: if the
+  // cheap one is gone, a card near your target must not be selected as if it were the bargain.
+  function autoSearchMax(price, target) {
+    return Math.min(target, roundUpToStep(price * 1.1));
+  }
+
+  function autoSearchHits(newlyHit, toast) {
+    const best = newlyHit.slice().sort((a, b) => a.price / a.entry.target - b.price / b.entry.target)[0];
+    if (!best) return;
+    // A tap on the message always sets this player up; searching only when the switch is on.
+    if (toast) toast.addEventListener("click", () => runAutoSearch(best, autoSearchOn()));
+    if (!autoSearchOn() || autoSearchBusy) return;
+    if (run) {
+      showToast(L("Auto-zoek wacht: je bent met een ronde bezig. Tik op de 🎯-melding om toch te zoeken.", "Auto search on hold: you are in a round. Tap the 🎯 message to search anyway."), false);
+      return;
+    }
+    autoSearchBusy = true;
+    const startedAt = Date.now();
+    const attempt = () => {
+      if (Date.now() - lastUserInput >= AUTO_SEARCH_QUIET_MS && !run) {
+        autoSearchBusy = false;
+        runAutoSearch(best, true);
+      } else if (Date.now() - startedAt < AUTO_SEARCH_WAIT_MS) window.setTimeout(attempt, 250);
+      else autoSearchBusy = false;
+    };
+    attempt();
+  }
+
+  function runAutoSearch({ entry, price }, search) {
+    if (autoSearchBusy) return;
+    const max = autoSearchMax(price, entry.target);
+    const block = search ? marketScanBlockReason(entry.definitionId) : "";
+    try {
+      openPreparedSearch(entry, max);
+    } catch (error) {
+      showToast(L(`${entry.name} klaarzetten lukte niet: ${error.message}`, `Could not set up ${entry.name}: ${error.message}`), false);
+      return;
+    }
+    if (!search) return;
+    if (block) {
+      showToast(L(`${entry.name} staat klaar, druk zelf op Zoeken. ${block}`, `${entry.name} is ready, press Search yourself. ${block}`), false);
+      return;
+    }
+    autoSearchBusy = true;
+    const base = entry.definitionId & 0xFFFFFF;
+    let tries = 0;
+    const press = () => {
+      const controller = currentSearchFilters();
+      const criteria = controller && controller.viewmodel && controller.viewmodel.searchCriteria;
+      // Only when the filter screen really shows this player with this max BIN.
+      if (criteria && filterPriceInputs().length === 4 && Number(criteria.maskedDefId) === base && Number(criteria.maxBuy) === max && typeof controller.eSearchSelected === "function") {
+        autoSearchBusy = false;
+        recordMarketScanRequest(entry.definitionId);
+        try {
+          controller.eSearchSelected();
+        } catch (error) {
+          console.warn("[Price Watch] Auto search:", error);
+          showToast(L(`${entry.name} staat klaar, druk zelf op Zoeken.`, `${entry.name} is ready, press Search yourself.`), false);
+        }
+        return;
+      }
+      if (++tries < 30) window.setTimeout(press, 100);
+      else {
+        autoSearchBusy = false;
+        showToast(L(`${entry.name}: automatisch zoeken lukte niet, druk zelf op Zoeken.`, `${entry.name}: auto search failed, press Search yourself.`), false);
+      }
+    };
+    window.setTimeout(press, 100);
+  }
+
   // Players that newly reached their target since the last check: pling + toast. The first check
   // (prices from before this visit) only takes stock, so opening the app stays quiet.
   function checkTargetHits() {
     const hits = new Set();
     const newlyHit = [];
     getWatch().forEach(entry => {
-      const price = (geniePrice(entry.definitionId, entry.resourceId) || {}).price;
+      const found = geniePrice(entry.definitionId, entry.resourceId) || {};
+      // Special card not in the feed: geniePrice may give the player's normal card. That is no reason for an alert.
+      if (otherVersionPrice(entry.definitionId, found)) return;
+      const price = found.price;
       const previous = lastSeenPrice.get(entry.definitionId);
       if (price) lastSeenPrice.set(entry.definitionId, price);
       if (!entry.target || !price || price > entry.target) return;
@@ -2416,7 +2510,8 @@ function priceWatchMain(SCRIPT_VERSION) {
     if (!seeded || !newlyHit.length) return;
     if (chimeOn()) playChime();
     const text = newlyHit.map(({ entry, price }) => L(`${entry.name}: ${priceFormat.format(price)} (doel ${priceFormat.format(entry.target)})`, `${entry.name}: ${priceFormat.format(price)} (target ${priceFormat.format(entry.target)})`));
-    showToast(L(`🎯 Op doel: ${text.join(" · ")}`, `🎯 At target: ${text.join(" · ")}`), true);
+    const toast = showToast(L(`🎯 Op doel: ${text.join(" · ")}`, `🎯 At target: ${text.join(" · ")}`), true);
+    autoSearchHits(newlyHit, toast);
     // Push to the phone (ntfy) only from the pc with FUT Genie, so a phone with the app open doesn't send it twice.
     if (pcDevice()) relayCall("notify", { title: newlyHit.length > 1 ? L(`${newlyHit.length} spelers op doel`, `${newlyHit.length} players at target`) : L("Speler op doel", "Player at target"), text: text.join("\n") })
       .catch(error => console.warn(L("Price Watch: ntfy-melding mislukt.", "Price Watch: ntfy notification failed."), error));
@@ -2518,6 +2613,20 @@ function priceWatchMain(SCRIPT_VERSION) {
       if (chimeOn()) playChime(); // let you hear it
     });
     showChime();
+    const autoSearch = el("button", "pt-watch-refresh");
+    autoSearch.type = "button";
+    const showAutoSearch = () => {
+      const on = autoSearchOn();
+      autoSearch.textContent = on ? L("🎯 Auto-zoek AAN", "🎯 Auto search ON") : L("🎯 Auto-zoek uit", "🎯 Auto search off");
+      autoSearch.title = on
+        ? L("Speler op doel: het script zoekt hem 1 keer en selecteert de goedkoopste. Jij drukt op Buy Now. Klik = uit.", "Player at target: the script searches him once and selects the cheapest. You press Buy Now. Click = off.")
+        : L("Klik = aan, alleen op dit apparaat. Speler op doel: het script zoekt hem 1 keer en selecteert de goedkoopste. Jij drukt op Buy Now. Let op: automatisch zoeken mag niet van EA.", "Click = on, only on this device. Player at target: the script searches him once and selects the cheapest. You press Buy Now. Note: EA does not allow automated searching.");
+    };
+    autoSearch.addEventListener("click", () => {
+      try { localStorage.setItem(AUTO_SEARCH_KEY, autoSearchOn() ? "off" : "on"); } catch (_) { /* not stored */ }
+      showAutoSearch();
+    });
+    showAutoSearch();
     const oneClick = el("button", "pt-watch-refresh");
     oneClick.type = "button";
     const showOneClick = () => {
@@ -2591,7 +2700,7 @@ function priceWatchMain(SCRIPT_VERSION) {
         (missing ? L(` · ${missing} zonder prijs overgeslagen`, ` · ${missing} without a price skipped`) : ""), true);
     });
     const actions = el("div", "pt-watch-actions");
-    actions.append(walk, oneClick, chime, drop, push, transfer, refresh);
+    actions.append(walk, autoSearch, oneClick, chime, drop, push, transfer, refresh);
     const pushPanel = buildPushPanel();
     pushPanel.style.display = "none";
     push.addEventListener("click", () => {

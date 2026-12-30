@@ -2,7 +2,7 @@
 // @name         FC Price Watch
 // @namespace    local.fc.price-watch
 // @author       Altenarista
-// @version      3.8.25
+// @version      3.8.26
 // @description  FC Price Watch met FUT.GG-PC-prijzen, PC-instapdoel, duidelijke zoekwaarschuwingen, handmatige live EA-BIN-scan met conservatieve limieten, stock-lijsten en QR-overdracht naar je telefoon.
 // @match        https://www.ea.com/*ultimate-team/web-app*
 // @match        https://www.easports.com/*ultimate-team/web-app*
@@ -2404,10 +2404,11 @@ function priceWatchMain(SCRIPT_VERSION) {
     return !!(found && found._futgg && id > 0xFFFFFF && Number(found._futggId) === (id & 0xFFFFFF));
   }
 
-  // 🎯 Auto search (3.8.25, user request): a player reaches your target → one EA search for that card, through
-  // EA's own search screen. 💰 Cheapest then selects the lowest Buy Now; you press Buy Now yourself. Never buys.
-  // Off by default and per device, so not every open pc/phone searches at once. One search per alert, no
-  // repeats, and within the same limits as "Lowest price" (3 per 10 min, 6 per hour, same card 15 min).
+  // 🎯 Auto search (3.8.25; since 3.8.26 only for mislisted cards, user request): a listed player is suddenly X%
+  // or more under his normal price → one EA search for that card, through EA's own search screen. 💰 Cheapest then
+  // selects the lowest Buy Now; you press Buy Now yourself. Never buys. A normal target alert never searches.
+  // Off by default and per device, so not every open pc/phone searches at once. No repeats, and within the same
+  // limits as "Lowest price" (3 per 10 min, 6 per hour, same card 15 min).
   const AUTO_SEARCH_KEY = "pt_auto_search_v1"; // "on" = search on this device
   const AUTO_SEARCH_QUIET_MS = 2000; // don't change the screen under your finger
   const AUTO_SEARCH_WAIT_MS = 20000;
@@ -2419,20 +2420,59 @@ function priceWatchMain(SCRIPT_VERSION) {
     try { return localStorage.getItem(AUTO_SEARCH_KEY) === "on"; } catch (_) { return false; }
   }
 
-  // Max BIN for the search: just above the alert price, never above your target. Not the target itself: if the
-  // cheap one is gone, a card near your target must not be selected as if it were the bargain.
-  function autoSearchMax(price, target) {
-    return Math.min(target, roundUpToStep(price * 1.1));
+  // How far under his normal price a player must be (your own %, 5-95).
+  const AUTO_SEARCH_PCT_KEY = "pt_auto_search_pct_v1";
+  function autoSearchPct() {
+    let pct = 0;
+    try { pct = Number(localStorage.getItem(AUTO_SEARCH_PCT_KEY)) || 0; } catch (_) { /* default */ }
+    return pct >= 5 && pct <= 95 ? pct : 30;
   }
 
-  function autoSearchHits(newlyHit, toast) {
-    const best = newlyHit.slice().sort((a, b) => a.price / a.entry.target - b.price / b.entry.target)[0];
+  // Normal price = the median of the last 24 h, one reading per 15 min while the app is open.
+  const NORMAL_KEY = "pt_normal_price_v1"; // { defId: [[at, price], …] }
+  const NORMAL_STEP_MS = 15 * 60 * 1000;
+  const NORMAL_KEEP_MS = 24 * 3600 * 1000;
+  let normalLog = null;
+  function normalReadings(id) {
+    if (!normalLog) normalLog = readJson(NORMAL_KEY, {}) || {};
+    return (Array.isArray(normalLog[id]) ? normalLog[id] : []).filter(item => item && item[0] > Date.now() - NORMAL_KEEP_MS && item[1] > 0);
+  }
+  function normalPrice(id) {
+    const prices = normalReadings(id).map(item => item[1]).sort((a, b) => a - b);
+    return prices.length ? prices[Math.floor(prices.length / 2)] : 0;
+  }
+  function addNormalReading(id, price) {
+    const list = normalReadings(id);
+    if (list.length && Date.now() - list[list.length - 1][0] < NORMAL_STEP_MS) return false;
+    normalLog[id] = list.concat([[Date.now(), price]]);
+    return true;
+  }
+  function saveNormalLog(ids) {
+    const keep = new Set(ids.map(String));
+    Object.keys(normalLog || {}).forEach(id => { if (!keep.has(id)) delete normalLog[id]; });
+    writeJson(NORMAL_KEY, normalLog || {});
+  }
+
+  // Mislisted: X% under both his normal price and the price just before it. A slow fall is no mistake.
+  function mislisted(id, price, previous) {
+    const normal = normalPrice(id);
+    const limit = Math.min(normal, previous || 0) * (1 - autoSearchPct() / 100);
+    return limit > 0 && price <= limit ? { normal, limit } : null;
+  }
+
+  // Max BIN for the search: just above the alert price and still X% under normal. If the cheap one is gone, a
+  // normally priced card must not be selected as if it were the bargain.
+  function autoSearchMax(price, limit) {
+    return Math.max(price, Math.min(roundDownToStep(limit), roundUpToStep(price * 1.1)));
+  }
+
+  function autoSearchHits(bargains, toast) {
+    const best = bargains.slice().sort((a, b) => a.price / a.normal - b.price / b.normal)[0];
     if (!best) return;
-    // A tap on the message always sets this player up; searching only when the switch is on.
-    if (toast) toast.addEventListener("click", () => runAutoSearch(best, autoSearchOn()));
-    if (!autoSearchOn() || autoSearchBusy) return;
+    if (toast) toast.addEventListener("click", () => runAutoSearch(best, true));
+    if (autoSearchBusy) return;
     if (run) {
-      showToast(L("Auto-zoek wacht: je bent met een ronde bezig. Tik op de 🎯-melding om toch te zoeken.", "Auto search on hold: you are in a round. Tap the 🎯 message to search anyway."), false);
+      showToast(L("Auto-zoek wacht: je bent met een ronde bezig. Tik op de 🚨-melding om toch te zoeken.", "Auto search on hold: you are in a round. Tap the 🚨 message to search anyway."), false);
       return;
     }
     autoSearchBusy = true;
@@ -2447,9 +2487,9 @@ function priceWatchMain(SCRIPT_VERSION) {
     attempt();
   }
 
-  function runAutoSearch({ entry, price }, search) {
+  function runAutoSearch({ entry, price, limit }, search) {
     if (autoSearchBusy) return;
-    const max = autoSearchMax(price, entry.target);
+    const max = limit ? autoSearchMax(price, limit) : entry.target;
     const block = search ? marketScanBlockReason(entry.definitionId) : "";
     try {
       openPreparedSearch(entry, max);
@@ -2489,29 +2529,52 @@ function priceWatchMain(SCRIPT_VERSION) {
     window.setTimeout(press, 100);
   }
 
+  function bargainAlert(bargains) {
+    if (chimeOn()) playChime();
+    const text = bargains.map(({ entry, price, normal }) => {
+      const pct = Math.round((1 - price / normal) * 100);
+      return L(`${entry.name}: ${priceFormat.format(price)}, normaal ${priceFormat.format(normal)} (−${pct}%)`, `${entry.name}: ${priceFormat.format(price)}, normally ${priceFormat.format(normal)} (−${pct}%)`);
+    });
+    const toast = showToast(`🚨 ${text.join(" · ")}`, true);
+    autoSearchHits(bargains, toast);
+    if (pcDevice()) relayCall("notify", { title: L("Speler veel te goedkoop", "Player far too cheap"), text: text.join("\n") })
+      .catch(error => console.warn(L("Price Watch: ntfy-melding mislukt.", "Price Watch: ntfy notification failed."), error));
+  }
+
   // Players that newly reached their target since the last check: pling + toast. The first check
   // (prices from before this visit) only takes stock, so opening the app stays quiet.
   function checkTargetHits() {
     const hits = new Set();
     const newlyHit = [];
-    getWatch().forEach(entry => {
+    const bargains = [];
+    let logged = false;
+    const watch = getWatch();
+    watch.forEach(entry => {
       const found = geniePrice(entry.definitionId, entry.resourceId) || {};
       // Special card not in the feed: geniePrice may give the player's normal card. That is no reason for an alert.
       if (otherVersionPrice(entry.definitionId, found)) return;
       const price = found.price;
       const previous = lastSeenPrice.get(entry.definitionId);
-      if (price) lastSeenPrice.set(entry.definitionId, price);
+      if (price) {
+        lastSeenPrice.set(entry.definitionId, price);
+        const wrong = atTarget && autoSearchOn() && price !== previous ? mislisted(entry.definitionId, price, previous) : null;
+        if (wrong) bargains.push({ entry, price, ...wrong });
+        if (addNormalReading(entry.definitionId, price)) logged = true;
+      }
       if (!entry.target || !price || price > entry.target) return;
       hits.add(entry.definitionId);
-      if (atTarget && !atTarget.has(entry.definitionId) && price !== previous) newlyHit.push({ entry, price });
+      if (atTarget && !atTarget.has(entry.definitionId) && price !== previous && !bargains.some(item => item.entry === entry)) newlyHit.push({ entry, price }); // one message per player
     });
+    if (logged) saveNormalLog(watch.map(entry => entry.definitionId));
     const seeded = !!atTarget;
     atTarget = hits;
+    if (seeded && bargains.length) bargainAlert(bargains);
     if (!seeded || !newlyHit.length) return;
     if (chimeOn()) playChime();
     const text = newlyHit.map(({ entry, price }) => L(`${entry.name}: ${priceFormat.format(price)} (doel ${priceFormat.format(entry.target)})`, `${entry.name}: ${priceFormat.format(price)} (target ${priceFormat.format(entry.target)})`));
     const toast = showToast(L(`🎯 Op doel: ${text.join(" · ")}`, `🎯 At target: ${text.join(" · ")}`), true);
-    autoSearchHits(newlyHit, toast);
+    // A tap only sets the player up; you press Search yourself.
+    toast.addEventListener("click", () => runAutoSearch(newlyHit[0], false));
     // Push to the phone (ntfy) only from the pc with FUT Genie, so a phone with the app open doesn't send it twice.
     if (pcDevice()) relayCall("notify", { title: newlyHit.length > 1 ? L(`${newlyHit.length} spelers op doel`, `${newlyHit.length} players at target`) : L("Speler op doel", "Player at target"), text: text.join("\n") })
       .catch(error => console.warn(L("Price Watch: ntfy-melding mislukt.", "Price Watch: ntfy notification failed."), error));
@@ -2615,12 +2678,27 @@ function priceWatchMain(SCRIPT_VERSION) {
     showChime();
     const autoSearch = el("button", "pt-watch-refresh");
     autoSearch.type = "button";
+    const autoPct = el("label", "pt-muted");
+    const autoPctInput = el("input", "pt-target-input");
+    autoPctInput.inputMode = "numeric";
+    autoPctInput.style.width = "40px";
+    autoPctInput.value = String(autoSearchPct());
+    autoPct.append(L("bij −", "at −"), autoPctInput, "%");
+    autoPct.title = L("Zoeken als een speler zoveel % onder zijn normale prijs staat (5 t/m 95)", "Search when a player is this % under his normal price (5 to 95)");
+    autoPctInput.addEventListener("change", () => {
+      const pct = Math.round(Number(String(autoPctInput.value).replace(/[^\d.,]/g, "").replace(",", ".")));
+      if (pct >= 5 && pct <= 95) {
+        try { localStorage.setItem(AUTO_SEARCH_PCT_KEY, String(pct)); } catch (_) { /* not stored */ }
+      }
+      autoPctInput.value = String(autoSearchPct());
+      showAutoSearch();
+    });
     const showAutoSearch = () => {
       const on = autoSearchOn();
       autoSearch.textContent = on ? L("🎯 Auto-zoek AAN", "🎯 Auto search ON") : L("🎯 Auto-zoek uit", "🎯 Auto search off");
-      autoSearch.title = on
-        ? L("Speler op doel: het script zoekt hem 1 keer en selecteert de goedkoopste. Jij drukt op Buy Now. Klik = uit.", "Player at target: the script searches him once and selects the cheapest. You press Buy Now. Click = off.")
-        : L("Klik = aan, alleen op dit apparaat. Speler op doel: het script zoekt hem 1 keer en selecteert de goedkoopste. Jij drukt op Buy Now. Let op: automatisch zoeken mag niet van EA.", "Click = on, only on this device. Player at target: the script searches him once and selects the cheapest. You press Buy Now. Note: EA does not allow automated searching.");
+      const pct = autoSearchPct();
+      autoSearch.title = L(`Staat een speler uit deze lijst ineens ${pct}% of meer onder zijn normale prijs, dan zoekt het script hem 1 keer en selecteert de goedkoopste. Jij drukt op Buy Now. Een doelprijs is niet nodig. Alleen op dit apparaat. Let op: automatisch zoeken mag niet van EA.`, `If a player in this list is suddenly ${pct}% or more under his normal price, the script searches him once and selects the cheapest. You press Buy Now. No target needed. Only on this device. Note: EA does not allow automated searching.`);
+      autoPct.style.display = on ? "" : "none";
     };
     autoSearch.addEventListener("click", () => {
       try { localStorage.setItem(AUTO_SEARCH_KEY, autoSearchOn() ? "off" : "on"); } catch (_) { /* not stored */ }
@@ -2700,7 +2778,7 @@ function priceWatchMain(SCRIPT_VERSION) {
         (missing ? L(` · ${missing} zonder prijs overgeslagen`, ` · ${missing} without a price skipped`) : ""), true);
     });
     const actions = el("div", "pt-watch-actions");
-    actions.append(walk, autoSearch, oneClick, chime, drop, push, transfer, refresh);
+    actions.append(walk, autoSearch, autoPct, oneClick, chime, drop, push, transfer, refresh);
     const pushPanel = buildPushPanel();
     pushPanel.style.display = "none";
     push.addEventListener("click", () => {

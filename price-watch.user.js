@@ -2,7 +2,7 @@
 // @name         FC Price Watch
 // @namespace    local.fc.price-watch
 // @author       Altenarista
-// @version      3.8.22
+// @version      3.8.23
 // @description  FC Price Watch met FUT.GG-PC-prijzen, PC-instapdoel, duidelijke zoekwaarschuwingen, handmatige live EA-BIN-scan met conservatieve limieten, stock-lijsten en QR-overdracht naar je telefoon.
 // @match        https://www.ea.com/*ultimate-team/web-app*
 // @match        https://www.easports.com/*ultimate-team/web-app*
@@ -8614,7 +8614,7 @@ function priceWatchMain(SCRIPT_VERSION) {
     const points = sbcPointCosts();
     const middle = [84, 85, 86, 87, 88].map(rating => points.per1k[rating]).filter(v => v > 0);
     const bestPer1k = middle.length >= 3 ? fbMedian(middle) : points.best ? points.per1k[points.best] : 0;
-    const marketFall = buyFall(getFlip().platform); // same rule as the "falling hard" push: no BUY now
+    const marketFall = fodderFall(getFlip().platform); // fodder's own prices, −8% in 24 h: no BUY now
     return fodderRatings().map(rating => {
       const trade = fodderTrade(rating, level);
       if (!trade) return null;
@@ -8638,8 +8638,8 @@ function priceWatchMain(SCRIPT_VERSION) {
     const lines = [];
     if (item.trade && item.trade.grind) lines.push(L(`✎ Verkoop = jouw eigen prijs ${priceFormat.format(item.trade.list)} (wachten tot iemand hem koopt; geen zekerheid)`,
       `✎ Sell = your own price ${priceFormat.format(item.trade.list)} (wait until someone buys; not certain)`));
-    if (item.marketFall) lines.push(L(`Zou KOPEN zijn, maar de hele markt zakt hard (${pct(item.marketFall.worst)} in 6u): wacht tot hij draait`,
-      `Would be BUY, but the whole market is falling hard (${pct(item.marketFall.worst)} in 6h): wait until it turns`));
+    if (item.marketFall) lines.push(L(`Zou KOPEN zijn, maar alle fodder zakt hard (${pct(item.marketFall.worst)} in 24u): wacht tot hij draait`,
+      `Would be BUY, but all fodder is falling hard (${pct(item.marketFall.worst)} in 24h): wait until it turns`));
     if (item.dip && (item.dip.kind === "fb" || item.dip.kind === "fbday")) {
       const ref = item.dip.ref;
       const what = ref.byCheapest ? L("goedkoopste kaart", "cheapest card") : L("gem. 10 goedkoopste", "avg of 10 cheapest");
@@ -9525,14 +9525,14 @@ function priceWatchMain(SCRIPT_VERSION) {
     w_young: ["Nieuwe kaart: pas {days} dag(en) op de markt, de prijs zakt vaak nog", "New card: only {days} day(s) on the market, the price often keeps falling"],
     w_fbDownLong: ["Echte verkoopprijzen dalen al langer (FUTBIN)", "Real sale prices have been falling for a while (FUTBIN)"],
     w_fbDemand: ["Minder verkopen dan de dagen ervoor ({pct})", "Fewer sales than the days before ({pct})"],
-    w_marketWide: ["De hele markt zakt ook ({market} in 24u, kaart {card}): geen echte dip van deze kaart", "The whole market is falling too ({market} in 24h, card {card}): not a dip of this card"],
-    w_marketCrash: ["Markt crasht ({pct} in 24u) en draait nog niet: niets is nu een veilige koop, wacht op de draai (zet in totaal max 40% van je coins in)", "Market is crashing ({pct} in 24h) and not turning yet: nothing is a safe buy now, wait for the turn (deploy at most 40% of your coins)"],
+    w_marketWide: ["Andere {group} zakken ook ({market} in 24u, kaart {card}): geen echte dip van deze kaart", "Other {group} are falling too ({market} in 24h, card {card}): not a dip of this card"],
+    w_marketCrash: ["Markt crasht ({group} {pct} in 24u) en draait nog niet: niets is nu een veilige koop, wacht op de draai (zet in totaal max 40% van je coins in)", "Market is crashing ({group} {pct} in 24h) and not turning yet: nothing is a safe buy now, wait for the turn (deploy at most 40% of your coins)"],
     w_promoWindow: ["Promo-venster (do 18:00 – vr 22:00 NL): de nieuwe promo komt eraan, prijzen zakken vaak nog", "Promo window (Thu 17:00 – Fri 21:00 UK): the new promo is about to drop, prices often fall further"],
     w_illiquid: ["Verkoopt traag: {n} verkopen per dag (nodig {min}+) of {pct}% van de aanbiedingen verkocht (nodig 25%+)", "Sells slowly: {n} sales a day (need {min}+) or {pct}% of listings sold (need 25%+)"],
     w_medianThin: ["Verkoop je tegen de recente mediaan ({median}), dan blijft minder dan 3% over", "Selling at the recent median ({median}) leaves less than 3%"],
     w_marketSell: ["Verkoopprijs {pct}% omlaag voor de dalende markt ({from} → {to})", "Sell price lowered {pct}% for the falling market ({from} → {to})"],
-    w_marketFalling: ["De markt zakt nu nog ({pct} in 6u): wacht tot hij draait", "The market is still falling ({pct} in 6h): wait until it turns"],
-    w_marketFallingYday: ["De markt staat {pct} onder gisteren rond deze tijd: wacht tot hij draait", "The market is {pct} below yesterday at this time: wait until it turns"],
+    w_marketFalling: ["De markt zakt hard ({group} {pct} in 24u): wacht tot hij draait", "The market is falling hard ({group} {pct} in 24h): wait until it turns"],
+    w_marketLight: ["De markt zakt licht ({group} {pct} in 24u): koop voorzichtig", "The market is falling lightly ({group} {pct} in 24h): buy with care"],
     w_nightDip: ["🌙 Nachtdip: {pct} onder zijn dagprijs van gisteren ({day}). Koop ≤ {buy}; zet hem vanaf 09:00 te koop voor {day}", "🌙 Night dip: {pct} under yesterday's day price ({day}). Buy ≤ {buy}; list from 09:00 (UK 08:00) at {day}"],
     w_clockContent: ["Content om 19:00: gemiddeld zakt het ±1%, bij grote store packs soms 10–20% — koop na 19:30", "Content at 18:00 UK: on average prices dip ±1%, with big store packs sometimes 10–20% — buy after 18:30 UK"],
     w_clockRewards: ["Beloningen net binnen (do/zo ±09:00): de prijs zakt het eerste uur meestal nog — koop vanaf 10:00", "Rewards just dropped (Thu/Sun ±08:00 UK): prices usually keep falling the first hour — buy from 09:00 UK"],
@@ -9847,7 +9847,7 @@ function priceWatchMain(SCRIPT_VERSION) {
     const restless = core.length >= 6 && (coreMax - coreMin) / mid > 0.2;
     if (restless) warnings.push(ft("w_restless", { low: flipShort(coreMin), high: flipShort(coreMax) }));
     // Thin data or a crazy high (sheet: skip it), a falling or restless price or a crash: never plain green.
-    const marketRisky = platform ? marketCheck(Number.isFinite(card.change) ? card.change / 100 : null, platform, warnings) : false;
+    const marketRisky = platform ? marketCheck(Number.isFinite(card.change) ? card.change / 100 : null, platform, warnings, card) : false;
     const promo = promoWindow();
     if (promo) warnings.unshift(ft("w_promoWindow"));
     const clockRisky = platform ? clockCheck(pct, warnings) : false;
@@ -11221,7 +11221,6 @@ function priceWatchMain(SCRIPT_VERSION) {
       if (heal) { try { localStorage.setItem("pt_fbindex_heal_v1", "1"); } catch (_) { /* next time */ } }
       marketError = "";
       marketErrorAt = 0;
-      marketAlert(getFlip().platform).catch(() => {});
       listeners.forEach(listener => listener());
       pushRelay(true).catch(() => {}); // fresh index to the phone now, not at the next 5-min push
       return true;
@@ -11273,12 +11272,77 @@ function priceWatchMain(SCRIPT_VERSION) {
   // and "crashing" need this too, so the fall back after a spike up is no alarm.
   const MARKET_BELOW_DAY = -0.02;
   const marketBelowDay = mk => !mk || mk.vsDay == null || mk.vsDay <= MARKET_BELOW_DAY;
-  // "Market falling hard" (one rule for the push, Flip, Meta, fodder and the night dip): the smoothed 6 h
-  // change of the index is −3% or worse. It holds for 6 h after the last such reading, so it doesn't flip
-  // back and forth, and ends earlier when the index is up again over 6 h or the turn is confirmed.
-  // Shared via the gist ("ma"), so every pc and the phone say the same.
-  const MARKET_FALL_6H = -0.03;
-  const MARKET_FALL_HOLD_MS = 6 * 3600000;
+  // --- The real market (3.8.23): the MIDDLE card of FUT.GG's special-card list ---------------------------------
+  // Index 100 is 100 base cards (many 350-coin silvers), all weighted the same: on 29 Dec one silver (Seo Myeong
+  // Kwan, 9.700 → 1.500) pulled it from 71 to 50 while the median special card was −3.6%. So every market rule
+  // uses the median change vs the same hour yesterday (no daily rhythm in it), per group:
+  // a = all, i = icons, h = heroes, s = other specials. Index 100 is only shown in Details.
+  const MARKET_LIGHT = -0.03;
+  const MARKET_HARD = [-0.06, -0.045]; // on / off, so it doesn't flicker
+  const MARKET_CRASH = [-0.10, -0.07];
+  const MARKET_GROUP_MAX_MS = 3 * 3600000;
+  const marketGroupOf = card => (!card ? "a" : flipIsIcon(card) ? "i" : card.hero || /\bhero/i.test(card.rarity || "") ? "h" : "s");
+  const marketGroupName = group => ({ a: L("alle speciale kaarten", "all special cards"), i: L("iconen", "icons"), h: L("heroes", "heroes"), s: L("promokaarten", "promo cards") })[group];
+  // { a: [median 24 h %, median 6 h %, cards, share rising of the movers], … }
+  function marketGroups(cards) {
+    const out = {};
+    ["a", "i", "h", "s"].forEach(group => {
+      const list = cards.filter(card => card.now > 0 && Number.isFinite(card.m24) && card.m24 != null && (group === "a" || marketGroupOf(card) === group));
+      if (list.length < 20) return;
+      const median = values => { const v = values.slice().sort((a, b) => a - b); return v.length ? Math.round((v.length % 2 ? v[(v.length - 1) / 2] : (v[v.length / 2 - 1] + v[v.length / 2]) / 2) * 100) / 100 : null; };
+      const moved = list.filter(card => card.m24 !== 0);
+      const six = list.map(card => card.m6).filter(value => value != null && Number.isFinite(value));
+      out[group] = [median(list.map(card => card.m24)), six.length >= 20 ? median(six) : null, list.length, moved.length ? Math.round(moved.filter(card => card.m24 > 0).length / moved.length * 1000) / 1000 : null];
+    });
+    return out;
+  }
+  function marketGroupPoints(platform) {
+    const points = ((getMarket().br || {})[futbinPlatform(platform)] || []).filter(point => point[3] && typeof point[3] === "object");
+    if (points.length) return points;
+    // Just updated: no stored point yet, use the list that is already here.
+    const set = momentumData && momentumData[futbinPlatform(platform) === "pc" ? "pc" : "console"];
+    return set && Array.isArray(set.cards) ? [[set.at, null, null, marketGroups(set.cards)]] : [];
+  }
+  // Asked for every row: once per task.
+  function marketGroup(platform, group = "a", now = Date.now()) {
+    return onceNow(`group|${futbinPlatform(platform)}|${group}|${Math.floor(now / 60000)}`, () => marketGroupNow(platform, group, now));
+  }
+  function marketGroupNow(platform, group, now) {
+    const all = onceNow(`groups|${futbinPlatform(platform)}`, () => marketGroupPoints(platform));
+    let points = all.filter(point => Array.isArray(point[3][group]) && point[3][group][0] != null && point[0] <= now + 60000);
+    if (!points.length) return group === "a" ? null : marketGroup(platform, "a", now);
+    const last = points[points.length - 1];
+    if (now - last[0] > MARKET_GROUP_MAX_MS) return null;
+    points = points.filter(point => last[0] - point[0] <= 48 * 3600000);
+    let fall = false;
+    let crash = false;
+    points.forEach(point => {
+      const value = point[3][group][0] / 100;
+      fall = value <= MARKET_HARD[fall ? 1 : 0];
+      crash = value <= MARKET_CRASH[crash ? 1 : 0];
+    });
+    const [d24, d6, n, up] = last[3][group];
+    // About 3 h ago (2–5 h): is the fall getting smaller or bigger?
+    const earlier = points.filter(point => last[0] - point[0] >= 2 * 3600000 && last[0] - point[0] <= 5 * 3600000)
+      .sort((a, b) => Math.abs(last[0] - a[0] - 3 * 3600000) - Math.abs(last[0] - b[0] - 3 * 3600000))[0];
+    return { group, at: last[0], d24: d24 / 100, d6: d6 == null ? null : d6 / 100, n, up, fall, crash, light: !fall && d24 / 100 <= MARKET_LIGHT,
+      before: earlier ? { at: earlier[0], d24: earlier[3][group][0] / 100 } : null };
+  }
+  // Fodder has its own prices (the 15-min log of 84–88): median change vs 24 h ago, −8% or worse = falling hard.
+  const FODDER_FALL = -0.08;
+  function fodderFall(platform, now = Date.now()) {
+    const rows = getFodderHourly()[futbinPlatform(platform) === "pc" ? "pc" : "console"] || [];
+    const last = rows[rows.length - 1];
+    if (!last || now - last[0] > MARKET_GROUP_MAX_MS) return null;
+    const before = rows.filter(row => Math.abs(last[0] - 24 * 3600000 - row[0]) <= 90 * 60000)
+      .sort((a, b) => Math.abs(last[0] - 24 * 3600000 - a[0]) - Math.abs(last[0] - 24 * 3600000 - b[0]))[0];
+    if (!before) return null;
+    const changes = [84, 85, 86, 87, 88].map(rating => FODDER_HOURLY_RATINGS.indexOf(rating) + 1)
+      .filter(i => last[i] > 0 && before[i] > 0).map(i => last[i] / before[i] - 1).sort((a, b) => a - b);
+    if (changes.length < 3) return null;
+    const value = changes[Math.floor(changes.length / 2)];
+    return value <= FODDER_FALL && !ignoreFall() ? { worst: value } : null;
+  }
   // 🌙 "Ignore falling hard" (Flip toggle, 3.7.5): the night after a dear evening drops 3%+ in 6 h while the
   // market is level with yesterday; then the user wants normal 🟢/🟡. Ends by itself after 12 h. The push
   // and the crash rule stay as they are.
@@ -11289,95 +11353,14 @@ function priceWatchMain(SCRIPT_VERSION) {
   function setIgnoreFall(on) {
     try { if (on) localStorage.setItem("pt_ignore_fall_v1", String(Date.now() + IGNORE_FALL_MS)); else localStorage.removeItem("pt_ignore_fall_v1"); } catch (_) { /* memory only */ }
   }
-  function buyFall(platform, now) { return ignoreFall() ? null : marketFalling(platform, now); }
-  const MARKET_FALL_KEY = "pt_market_fall_v1"; // { pc|ps: { at, s6 } } last reading at or under −3%
+  function buyFall(platform, now, group) { return ignoreFall() ? null : marketFalling(platform, now, group); }
+  const MARKET_FALL_KEY = "pt_market_fall_v1"; // { pc|ps: { at, s6 } } (from before 3.8.23; only passed on)
   function marketFallStore() {
     try { return JSON.parse(localStorage.getItem(MARKET_FALL_KEY) || "{}") || {}; } catch (_) { return {}; }
   }
-  const marketFallCache = {};
-  function marketFalling(platform, now = Date.now()) {
-    return onceNow(`fall|${futbinPlatform(platform)}|${Math.floor(now / 60000)}`, () => marketFallingCached(platform, now));
-  }
-  function marketFallingCached(platform, now) {
-    const key = futbinPlatform(platform);
-    const stamp = `${(getMarket()[key] || {}).at || 0}|${(marketFallStore()[key] || {}).at || 0}|${Math.floor(now / 60000)}`;
-    const hit = marketFallCache[key];
-    if (hit && hit.stamp === stamp) return hit.value;
-    const value = marketFallingNow(key, platform, now);
-    marketFallCache[key] = { stamp: `${(getMarket()[key] || {}).at || 0}|${(marketFallStore()[key] || {}).at || 0}|${Math.floor(now / 60000)}`, value };
-    return value;
-  }
-  function marketFallingNow(key, platform, now) {
-    const mk = marketStats(platform);
-    const store = marketFallStore();
-    if (mk && mk.s6 != null && mk.s6 <= MARKET_FALL_6H && marketBelowDay(mk)) {
-      const last = store[key];
-      if (!last || now - last.at > 60000 || mk.s6 < last.s6) {
-        store[key] = { at: now, s6: Math.round(mk.s6 * 1000) / 1000 };
-        try { localStorage.setItem(MARKET_FALL_KEY, JSON.stringify(store)); } catch (_) { /* memory only */ }
-      }
-      return { s6: mk.s6, worst: mk.s6, since: now, live: true };
-    }
-    const last = store[key];
-    if (!last || last.ended || now - last.at >= MARKET_FALL_HOLD_MS) return null;
-    if (!mk || mk.s6 == null || mk.s6 >= 0) return null; // up again over 6 h, or not known now: no old alarm
-    if (!marketBelowDay(mk)) return null; // back at or above the day's normal level: no old alarm
-    // 16 Nov: a −6.5% reading of 10:28 came back at 15:30 when the 6 h change dipped to −1.8%, after it had
-    // been +4.7% in between. Once the index was up over 6 h after the last hard-fall reading, that alarm is
-    // over for good (marked "ended", also in the gist, so another device doesn't bring it back).
-    if (marketUpSince(key, last.at)) {
-      store[key] = { ...last, ended: now };
-      try { localStorage.setItem(MARKET_FALL_KEY, JSON.stringify(store)); } catch (_) { /* memory only */ }
-      return null;
-    }
-    if (marketTurn(platform).level === "confirmed") return null;
-    return { s6: mk ? mk.s6 : null, worst: last.s6, since: last.at, live: false };
-  }
-  // Bottom + rise since then, shown under the "falling hard" / "crashing" line (information only: no buy rule
-  // uses it). Medians of 1 h (3+ points), so one odd point is no bottom and no recovery; bottom = the lowest of
-  // the last 8 h. null = index too old or too thin.
-  function marketRebound(platform) {
-    const set = getMarket()[futbinPlatform(platform)];
-    const live = set && set.live;
-    if (!live || live.length < 8 || Date.now() - set.at > 3 * 3600000) return null;
-    const H = 3600000;
-    const lastT = live[live.length - 1][0];
-    const hour = T => {
-      const points = live.filter(([x]) => x > T - H && x <= T);
-      if (points.length < 3) return null;
-      const sorted = points.map(p => p[1]).sort((a, b) => a - b);
-      const mid = Math.floor(sorted.length / 2);
-      return { points, value: sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2 };
-    };
-    const now = hour(lastT);
-    let low = null;
-    live.forEach(([x]) => {
-      if (x < lastT - 8 * H) return;
-      const at = hour(x);
-      if (at && (!low || at.value < low.value)) low = at;
-    });
-    if (!now || !low) return null;
-    const lowT = low.points.reduce((a, b) => (b[1] < a[1] ? b : a))[0];
-    const rise = now.value / low.value - 1;
-    return { now: now.value, low: low.value, lowT, rise, at: set.at, level: rise >= 0.05 ? "up" : rise >= 0.02 ? "bit" : "none" };
-  }
-  // Was the smoothed 6 h change (as in marketStats) 0 or higher at any 15-min step after `since`?
-  function marketUpSince(key, since) {
-    const set = getMarket()[key];
-    const live = set && set.live;
-    if (!live || live.length < 6) return false;
-    const mean = (from, to) => {
-      const values = live.filter(([x]) => x > from && x <= to).map(p => p[1]);
-      return values.length >= 3 ? values.reduce((a, b) => a + b, 0) / values.length : null;
-    };
-    const end = live[live.length - 1][0];
-    for (let t = since + 900000; t <= end; t += 900000) {
-      if (live[0][0] > t - 8 * 3600000 + 900000) continue; // the 2 h six hours earlier not covered
-      const recent = mean(t - 2 * 3600000, t);
-      const before = mean(t - 8 * 3600000, t - 6 * 3600000);
-      if (recent && before && recent / before - 1 >= 0) return true;
-    }
-    return false;
+  function marketFalling(platform, now = Date.now(), group = "a") {
+    const state = marketGroup(platform, group, now);
+    return state && state.fall ? { worst: state.d24, state } : null;
   }
   function mergeMarketShared(incoming) {
     onceReset();
@@ -11424,7 +11407,6 @@ function priceWatchMain(SCRIPT_VERSION) {
   }
 
   // A card's own dip vs the market: whole-market drops and a market still falling make it risky.
-  const MARKET_CRASH = -0.05; // smoothed 24 h change of the FUTBIN index
   // FUT calendar in UK time: promos drop Friday 18:00, TOTW Wednesday 18:00, rewards Thursday.
   let ukTimeFormat = null;
   const ukTimeCache = new Map(); // minute → { day, hour }: asked for every card, and slow to work out
@@ -11702,12 +11684,139 @@ function priceWatchMain(SCRIPT_VERSION) {
       L(`🎁 do/zo ±${at(8)} beloningen: het eerste uur zakken de prijzen nog`, `🎁 Thu/Sun ±${at(8)} rewards: prices keep falling the first hour`),
       L("Speciale kaarten: goedkoopst za–di, duurst wo–do. Een enkele kaart volgt het gemiddelde lang niet altijd.", "Special cards: cheapest Sat–Tue, dearest Wed–Thu. A single card often doesn't follow the average."),
       fodderTitle,
-      L("👑 Iconen: duurst op vrijdag (+2%, de Weekend League begint), goedkoopst op zondag (−1,5%) en maandag (−1,2%). Klein naast de 5% tax: om een aankoop te timen, niet om alleen hierop te flippen.", "👑 Icons: dearest on Friday (+2%, the Weekend League starts), cheapest on Sunday (−1.5%) and Monday (−1.2%). Small next to the 5% tax: for timing a purchase, not for flipping on this alone."),
+      L("👑 Iconen: duurst op vrijdag (+3,6%, de Weekend League begint), goedkoopst op zondag (−3,2%). Klein naast de 5% tax: om een aankoop te timen, niet om alleen hierop te flippen.", "👑 Icons: dearest on Friday (+3.6%, the Weekend League starts), cheapest on Sunday (−3.2%). Small next to the 5% tax: for timing a purchase, not for flipping on this alone."),
       promo ? L(`${promo.drop ? "⚠️" : "📈"} ${promo.name} (${new Date(promo.at).toLocaleDateString("nl-NL")}): ${promo.nl}`, `${promo.drop ? "⚠️" : "📈"} ${promo.name} (${new Date(promo.at).toLocaleDateString("en-GB")}): ${promo.en}`) : ""
     ].filter(Boolean).join("\n");
     const value = { phase, hold, promo, text: L(nl, en), title };
     clockCache = { minute, lang: flipLang(), value };
     return value;
+  }
+  // 🕒 Best times (3.8.23): a chart you open and close. Per card type two measured series, never added up:
+  // each weekday vs the week's average and each hour vs the day's average. FUTBIN market timing, PC, read 30 Dec
+  // 2026 (days: 30 days, hours: 14 days); fodder days = middle of 84–88 over 90 days of FUTBIN fodder prices.
+  // FUTBIN has no hours for fodder: those come from this app's own 15-min log. days: Mon…Sun, hours: 00…23 UK.
+  const BEST_TIMES_KEY = "pt_best_times_open_v1";
+  const BEST_TIMES = [
+    { name: () => L("Speciale kaarten", "Special cards"), days: [0.2, -0.1, 1.4, 1.8, 0.8, -2.5, -1.6], buy: [5], sell: [3],
+      hours: [-1.3, -0.6, 0.2, 1, 1.8, 2.2, 2.6, 2.7, 2.5, 2, 1.4, 1, 0.5, 0.1, -0.1, -0.4, -0.6, -0.9, -2, -2.6, -2.6, -2.5, -2.2, -1.9] },
+    { name: () => L("Iconen", "Icons"), days: [-1.5, -0.5, 1.2, 2.8, 3.6, -2.3, -3.2], buy: [6], sell: [4],
+      hours: [-1.5, -1, -0.3, 0.3, 1, 1.4, 1.8, 1.8, 1.6, 1.4, 1.2, 0.9, 0.8, 0.9, 0.6, 0.3, 0.2, -0.1, -1.2, -1.9, -2.1, -2, -2.1, -1.8] },
+    { name: () => "Fodder 84–88", days: [-4.5, 4, 9.7, 2.7, -0.1, -4.9, -5.8], buy: [5, 6], sell: [2], hours: null }
+  ];
+  // Fodder per UK hour from the own log: each hour vs the average of its own day (days with 12+ hours measured),
+  // median over days and ratings. An hour needs 5 days, the chart 18 hours; otherwise null.
+  let fodderHoursCache = null;
+  function fodderHours() {
+    const rows = getFodderHourly()[userPlatform() === "console" ? "console" : "pc"] || [];
+    const stamp = rows.length ? `${rows.length}|${rows[rows.length - 1][0]}` : "";
+    if (fodderHoursCache && fodderHoursCache.stamp === stamp) return fodderHoursCache.value;
+    const days = {};
+    rows.forEach(row => {
+      const hour = Math.floor(ukTime(row[0]).hour);
+      const day = days[ukDateKey(row[0])] || (days[ukDateKey(row[0])] = {});
+      [84, 85, 86, 87, 88].forEach(rating => {
+        const value = row[FODDER_HOURLY_RATINGS.indexOf(rating) + 1];
+        if (!(value > 0)) return;
+        const hours = day[rating] || (day[rating] = {});
+        (hours[hour] || (hours[hour] = [])).push(value);
+      });
+    });
+    const found = Array.from({ length: 24 }, () => ({ values: [], days: new Set() }));
+    Object.entries(days).forEach(([date, ratings]) => Object.values(ratings).forEach(hours => {
+      const list = Object.entries(hours).map(([hour, values]) => [Number(hour), values.reduce((a, b) => a + b, 0) / values.length]);
+      if (list.length < 12) return;
+      const mean = list.reduce((sum, item) => sum + item[1], 0) / list.length;
+      list.forEach(([hour, value]) => { found[hour].values.push((value / mean - 1) * 100); found[hour].days.add(date); });
+    }));
+    const out = found.map(({ values, days: seen }) => {
+      if (seen.size < 5) return null;
+      const sorted = values.slice().sort((a, b) => a - b);
+      return Math.round(sorted[Math.floor(sorted.length / 2)] * 10) / 10;
+    });
+    const value = out.filter(item => item != null).length >= 18 ? out : null;
+    fodderHoursCache = { stamp, value };
+    return value;
+  }
+  function bestTimesBox(t = Date.now()) {
+    const box = el("div", "pt-fx-times");
+    const isOpen = () => { try { return localStorage.getItem(BEST_TIMES_KEY) === "1"; } catch (_) { return false; } };
+    const button = el("button", "pt-fx-times-btn");
+    button.type = "button";
+    const body = el("div", "pt-fx-times-body");
+    const u = ukTime(t);
+    const local = hour => formatTime(t + (hour - u.hour) * 3600000); // a UK hour in your own time
+    const shift = (((Number(local(0).split(":")[0]) || 0) % 24) + 24) % 24; // 00:00 UK = this hour for you
+    const today = (u.day + 6) % 7;
+    const short = L(["ma", "di", "wo", "do", "vr", "za", "zo"], ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]);
+    const long = L(["maandag", "dinsdag", "woensdag", "donderdag", "vrijdag", "zaterdag", "zondag"], ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]);
+    const clock = hour => `${String((hour + 24) % 24).padStart(2, "0")}:00`;
+    const pct = value => `${value > 0 ? "+" : value < 0 ? "−" : ""}${Math.abs(value).toFixed(1).replace(".", L(",", "."))}%`;
+    const noteText = L("Omlaag = goedkoop (kopen), omhoog = duur (verkopen). ▲ = nu. Gemiddelden van FUTBIN (PC); dag en uur zijn los gemeten.",
+      "Down = cheap (buy), up = dear (sell). ▲ = now. FUTBIN averages (PC); day and hour are measured separately.");
+    const note = el("div", "pt-fx-times-note", noteText);
+    // One small bar chart around a zero line; the lowest and highest bar carry their number.
+    const bars = (values, scale, nowAt, label, tick) => {
+      const plot = el("div", "pt-fx-times-plot");
+      const known = values.filter(value => value != null);
+      const low = values.indexOf(Math.min(...known));
+      const high = values.indexOf(Math.max(...known));
+      values.forEach((value, i) => {
+        const col = el("div", "pt-fx-times-col");
+        if (value != null) {
+          const bar = el("i", `${value < 0 ? "pt-fx-times-low" : "pt-fx-times-high"}${i === low || i === high ? " pt-fx-times-best" : ""}`);
+          bar.style.height = `${Math.max(1, Math.abs(value) / scale * 24)}px`;
+          col.appendChild(bar);
+          if (i === low || i === high) col.appendChild(el("b", value < 0 ? "pt-fx-times-vlow" : "pt-fx-times-vhigh", pct(value)));
+          const text = `${label(i)}: ${pct(value)} ${value < 0 ? L("(goedkoper)", "(cheaper)") : value > 0 ? L("(duurder)", "(dearer)") : ""}`;
+          col.title = text;
+          const tell = () => { note.textContent = text; };
+          col.addEventListener("pointerenter", tell);
+          col.addEventListener("click", tell);
+        }
+        const name = tick(i);
+        if (name) col.appendChild(el("span", "", name));
+        if (i === nowAt) col.appendChild(el("em", "", "▲"));
+        plot.appendChild(col);
+      });
+      plot.addEventListener("pointerleave", () => { note.textContent = noteText; });
+      return plot;
+    };
+    const fill = () => {
+      body.textContent = "";
+      const items = BEST_TIMES.map(item => ({ ...item, name: item.name(), uk: item.hours || fodderHours() }));
+      const dayScale = Math.max(...items.flatMap(item => item.days.map(Math.abs)));
+      const hourScale = Math.max(...items.flatMap(item => (item.uk || []).map(value => Math.abs(value || 0))));
+      const nowHour = (Math.floor(u.hour) + shift) % 24;
+      items.forEach(item => {
+        const row = el("div", "pt-fx-times-row");
+        const head = el("div", "pt-fx-times-head");
+        const evening = item.hours ? ` ${local(19)}–${local(23)}` : "";
+        const morning = item.hours ? ` ${local(6)}–${local(8)}` : "";
+        head.append(el("strong", "", item.name), el("span", "", `🛒 ${item.buy.map(day => short[day]).join("/")}${evening}`), el("span", "", `💰 ${item.sell.map(day => short[day]).join("/")}${morning}`));
+        const plots = el("div", "pt-fx-times-plots");
+        plots.appendChild(bars(item.days, dayScale, today, i => `${item.name} · ${long[i]}`, i => short[i]));
+        const hours = item.uk ? Array.from({ length: 24 }, (_, i) => item.uk[(i - shift + 24) % 24]) : null;
+        plots.appendChild(hours ? bars(hours, hourScale, nowHour, i => `${item.name} · ${clock(i)}–${clock(i + 1)}`, i => (i % 6 === 0 ? String(i).padStart(2, "0") : ""))
+          : el("div", "pt-fx-times-none", L("Uren: nog te weinig eigen metingen", "Hours: not enough own readings yet")));
+        row.append(head, plots);
+        body.appendChild(row);
+      });
+      body.appendChild(note);
+    };
+    const show = open => {
+      button.textContent = `🕒 ${L("Beste tijden", "Best times")} ${open ? "▴" : "▾"}`;
+      button.setAttribute("aria-expanded", String(open));
+      body.hidden = !open;
+      if (open) fill();
+    };
+    button.addEventListener("click", () => {
+      const open = body.hidden;
+      try { localStorage.setItem(BEST_TIMES_KEY, open ? "1" : "0"); } catch (_) { /* this time only */ }
+      show(open);
+    });
+    show(isOpen());
+    box.append(button, body);
+    return box;
   }
   // The clock in a flip verdict: the content hour and the first reward hour make a card risky, and so do
   // the 3 days before a big promo that pulled older cards down last year (until a day after it).
@@ -11741,43 +11850,12 @@ function priceWatchMain(SCRIPT_VERSION) {
           `${cards} cards on your transfer list. Big store packs can drop prices 10–20% (on average ±1%): sell now if you want no risk, or keep them listed for tomorrow's dearest hours (${atUk(5)}–${atUk(9)}).`) }).catch(() => {});
     } catch (_) { /* next minute */ }
   }, 60 * 1000);
-  // Hysteresis: on at −5% (smoothed 24 h). Off right away on a confirmed turn (three signals already need
-  // hours), or once the 24 h change is back above −2% and the last −5% reading is 2+ h old (the 2 h averages
-  // then no longer overlap, so a short bounce of a noisy index doesn't end it). Before 3.4.2 it stayed on for
-  // 6 h after it started, even with the index back at yesterday's level (17 Nov 20:20: 24h +0.6%, "crashing").
-  const MARKET_CRASH_KEY = "pt_market_crash_v1"; // { pc: { on, since, last } }
-  const marketCrashCache = {};
-  function marketCrash(platform) {
-    const key = futbinPlatform(platform);
-    const hit = marketCrashCache[key];
-    if (hit && Date.now() - hit.at < 60000) return hit.on;
-    const mk = marketStats(platform);
-    let all = {};
-    try { all = JSON.parse(localStorage.getItem(MARKET_CRASH_KEY) || "{}") || {}; } catch (_) { all = {}; }
-    const before = all[key] || { on: false, since: 0 };
-    let state = before;
-    if (mk && mk.s24 != null) {
-      const crashing = mk.s24 <= MARKET_CRASH && marketBelowDay(mk);
-      if (!before.on && crashing) state = { on: true, since: Date.now(), last: Date.now() };
-      else if (before.on && crashing) { if (Date.now() - (before.last || 0) >= 10 * 60000) state = { ...before, last: Date.now() }; }
-      else if (before.on && (marketTurn(platform).level === "confirmed" || ((mk.s24 > -0.02 || !marketBelowDay(mk)) && Date.now() - (before.last || before.since) >= 2 * 3600000))) state = { on: false, since: Date.now() };
-    }
-    if (state !== before) {
-      all[key] = state;
-      try { localStorage.setItem(MARKET_CRASH_KEY, JSON.stringify(all)); } catch (_) { /* memory only */ }
-    }
-    const on = !!(state.on && mk);
-    marketCrashCache[key] = { at: Date.now(), on };
-    return on;
-  }
-  // Past sales (the 24 h window is on average half a day old) were made in a higher market: lower the sell
-  // price by half of the market's smoothed 24 h drop (at most 10 %).
-  function marketSellFactor(platform) {
-    const mk = marketStats(platform);
-    return mk && mk.s24 != null && mk.s24 < -0.01 ? 1 + Math.max(mk.s24, -0.2) / 2 : 1;
+  function marketCrash(platform, group = "a") {
+    const state = marketGroup(platform, group);
+    return !!(state && state.crash);
   }
   // Median FUTBIN trend (last 24 h vs the 24 h before) of your fresh checks: the market of YOUR cards,
-  // better than Index 100 (top-end meta cards). null below 30 checks. Cached a minute.
+  // from real sales. null below 30 checks. Cached a minute.
   let universeCache = { at: 0, key: "", value: null };
   function universeTrend(platform) {
     const key = futbinPlatform(platform);
@@ -11791,41 +11869,39 @@ function priceWatchMain(SCRIPT_VERSION) {
     return value;
   }
   // Haircut for a card whose own recent sales are not known: half a day of market drift (your checked cards,
-  // else Index 100), full above 200K, half from 20K to 200K, none below (fodder has its own cycle). Max 10%.
+  // else the median special card), full above 200K, half from 20K to 200K, none below (fodder has its own cycle). Max 10%.
   function marketHaircut(price, fb, platform) {
     if (fb && fb.recent && fb.recent.s >= 4) return 0; // its own last 8 h are already in the sell price
     const band = price > 200000 ? 1 : price >= 20000 ? 0.5 : 0;
     if (!band) return 0;
     const universe = universeTrend(platform);
-    const mk = marketStats(platform);
-    const drift = universe != null ? universe / 2 : mk && mk.s24 != null ? mk.s24 / 2 : null;
+    const mk = marketGroup(platform);
+    const drift = universe != null ? universe / 2 : mk ? mk.d24 / 2 : null;
     return drift != null && drift < -0.01 ? Math.max(drift, -0.1) * band : 0;
   }
-  function marketCheck(cardChange, platform, warnings) {
-    const mk = marketStats(platform);
+  // Is the market of this card's own group (icons, heroes, promos) falling? Hard or crash: never green. Light
+  // (−3% to −6%): green only for a card that isn't falling itself.
+  function marketCheck(cardChange, platform, warnings, card) {
+    const group = marketGroupOf(card);
+    const mk = marketGroup(platform, group);
     if (!mk) return false;
-    if (marketCrash(platform)) {
-      warnings.unshift(ft("w_marketCrash", { pct: flipPct((mk.s24 != null ? mk.s24 : mk.ch24 || 0) * 100, 1) }));
-      return true;
-    }
-    if (mk.s24 != null && mk.s24 <= -0.03 && cardChange != null && cardChange < 0 && cardChange - mk.s24 > -0.04) {
-      warnings.push(ft("w_marketWide", { market: flipPct(mk.s24 * 100, 1), card: flipPct(cardChange * 100, 1) }));
-      return true;
-    }
-    // Review (night trading): a normal night is lower than the evening before, so compare with the same hours
-    // yesterday (s24); a sharp drop within 6 h counts on its own: the same rule as the "falling hard" push.
-    const fall = buyFall(platform);
-    if ((mk.s24 != null && mk.s24 <= -0.02) || fall) {
-      const yday = !fall && mk.s24 != null && mk.s24 <= -0.02;
-      warnings.push(ft(yday ? "w_marketFallingYday" : "w_marketFalling", { pct: flipPct((yday ? mk.s24 : fall.worst) * 100, 1) }));
-      return true;
+    const name = marketGroupName(mk.group);
+    const pct = flipPct(mk.d24 * 100, 1);
+    if (mk.crash) { warnings.unshift(ft("w_marketCrash", { pct, group: name })); return true; }
+    if (mk.fall && !ignoreFall()) { warnings.push(ft("w_marketFalling", { pct, group: name })); return true; }
+    if (mk.light || mk.fall) {
+      if (cardChange != null && cardChange < 0 && cardChange - mk.d24 > -0.04) {
+        warnings.push(ft("w_marketWide", { market: pct, card: flipPct(cardChange * 100, 1), group: name }));
+        return !ignoreFall();
+      }
+      warnings.push(ft("w_marketLight", { pct, group: name }));
+      return !ignoreFall() && !(cardChange != null && cardChange >= 0);
     }
     return false;
   }
   // --- Market turn: two independent signals ---------------------------------------------------------
-  // A (FUTBIN Index 100, smoothed): the 4 h mean rose 2 hours in a row, is 2%+ above its lowest 4 h mean
-  //   of the last 36 h (that low 3+ h old) and that low was 5%+ under the 72 h high. The raw index jumps
-  //   ±5% an hour: the old raw-point rule fired 4 times in 2.5 days and 3 times the market was lower 12 h later.
+  // A (median special card vs 24 h ago): it was −5% or worse in the last 48 h, that low is 6+ h old, and now
+  //   it is −1.5% or better.
   // B (breadth of the FUT.GG momentum list, ~580 special cards, every 15 min): in the last two fetches 55%+
   //   of the cards up over 6 h and the median card +0.3%+, after a weak phase (some fetch in the last 24 h
   //   with 40% or fewer up).
@@ -11844,7 +11920,7 @@ function priceWatchMain(SCRIPT_VERSION) {
     const br = { ...(all.br || {}) };
     const now = Date.now();
     const list = (br[key] || []).filter(point => now - point[0] < 72 * 3600000);
-    list.push([now, Math.round(m6.filter(value => value > 0).length / m6.length * 1000) / 1000, m6[Math.floor(m6.length / 2)]]);
+    list.push([now, Math.round(m6.filter(value => value > 0).length / m6.length * 1000) / 1000, m6[Math.floor(m6.length / 2)], marketGroups(cards)]);
     br[key] = list;
     saveMarket({ ...all, br });
   }
@@ -11863,33 +11939,14 @@ function priceWatchMain(SCRIPT_VERSION) {
   }
   function marketTurnCompute(platform, all) {
     const H = 3600000;
-    // A: index
+    // A: median card
     let index = null;
-    const set = all[futbinPlatform(platform)];
-    const live = set && set.live && Date.now() - set.at < 3 * H ? set.live : null;
-    if (live && live.length >= 40 && live[live.length - 1][0] - live[0][0] >= 30 * H) {
-      const lastT = live[live.length - 1][0];
-      const mean4 = T => {
-        const values = live.filter(([x]) => x > T - 4 * H && x <= T).map(point => point[1]);
-        return values.length >= 8 ? values.reduce((a, b) => a + b, 0) / values.length : null;
-      };
-      const now = mean4(lastT);
-      const h1 = mean4(lastT - H);
-      const h2 = mean4(lastT - 2 * H);
-      let low = Infinity, lowT = 0, peak = 0;
-      live.forEach(([x]) => {
-        const value = mean4(x);
-        if (!value) return;
-        if (x >= lastT - 36 * H && value < low) { low = value; lowT = x; }
-        if (value > peak) peak = value;
-      });
-      if (now && h1 && h2 && low < Infinity) {
-        const rise = now / low - 1;
-        const drop = low / peak - 1;
-        const yesterday = mean4(lastT - 24 * H); // above the same hour yesterday: not just the daily rhythm
-        // review: +2% from a 3 h old low was ~1.5 sigma of this index; now +4% from a low 8+ h old
-        index = { on: drop <= -0.05 && rise >= 0.04 && lastT - lowT >= 8 * H && now > h1 && h1 > h2 && (!yesterday || now > yesterday), rise, drop, lowT };
-      }
+    const medians = marketGroupPoints(platform).filter(point => Array.isArray(point[3].a) && point[3].a[0] != null && Date.now() - point[0] < 48 * H)
+      .map(point => [point[0], point[3].a[0] / 100]);
+    if (medians.length >= 8 && Date.now() - medians[medians.length - 1][0] < 3 * H) {
+      const [lastT, now] = medians[medians.length - 1];
+      const low = medians.reduce((a, b) => (b[1] < a[1] ? b : a));
+      index = { on: low[1] <= -0.05 && lastT - low[0] >= 6 * H && now >= -0.015, now, drop: low[1], lowT: low[0] };
     }
     // B: breadth
     let breadth = null;
@@ -11911,37 +11968,28 @@ function priceWatchMain(SCRIPT_VERSION) {
     return { level, index, breadth, confirm, blackout };
   }
 
-  // Crash help (pc, via ntfy + a toast): "falling hard" when the index drops >= 3% in 6 h, and "turning"
+  // Crash help (pc, via ntfy + a toast): "falling hard" when the median special card is −6% in 24 h, and "turning"
   // when both turn signals agree (marketTurn). Each at most once per 12 h, and a turn only once per low.
   const MARKET_ALERT_KEY = "pt_market_alert_v1"; // { fallAt, turnAt, lowT }
   function marketAlertState(platform, now = Date.now()) {
-    const set = getMarket()[futbinPlatform(platform)];
-    const mk = marketStats(platform);
-    if (!set || !set.live || set.live.length < 20 || !mk) return null;
-    const live = set.live;
-    const lastT = live[live.length - 1][0];
-    const peak = Math.max(...live.map(p => p[1]));
-    let low = null;
-    live.filter(p => p[0] >= lastT - 24 * 3600000).forEach(p => { if (!low || p[1] < low[1]) low = p; });
+    const mk = marketGroup(platform, "a", now);
+    if (!mk) return null;
     const stored = (() => { try { return JSON.parse(localStorage.getItem(MARKET_ALERT_KEY) || "{}") || {}; } catch (_) { return {}; } })();
-    const drop = low[1] / peak - 1;
-    const up = mk.now / low[1] - 1;
-    const fall = mk.s6 != null && mk.s6 <= MARKET_FALL_6H && marketBelowDay(mk) && now - (stored.fallAt || 0) > 12 * 3600000;
+    const fall = mk.fall && now - (stored.fallAt || 0) > 12 * 3600000;
     const turnState = marketTurn(platform);
-    const turnLow = turnState.index ? turnState.index.lowT : low[0];
-    const turn = turnState.level === "confirmed" && turnLow !== stored.lowT && now - (stored.turnAt || 0) > 12 * 3600000;
-    return { mk, drop, up, low: [turnLow, low[1]], fall, turn, stored, turnState };
+    const turnLow = turnState.index ? turnState.index.lowT : 0;
+    const turn = turnState.level === "confirmed" && turnLow > 0 && turnLow !== stored.lowT && now - (stored.turnAt || 0) > 12 * 3600000;
+    return { mk, turnLow, fall, turn, stored, turnState };
   }
   async function marketAlert(platform) {
     if (!pcDevice()) return;
-    marketFalling(platform); // remember a −3% reading for Flip, fodder and the gist
     const first = marketAlertState(platform);
     if (!first || (!first.fall && !first.turn)) return;
     // Two pcs: read the gist first, so a push another pc already sent isn't sent again.
     try { await pcPullShared(true); } catch (_) { /* send anyway */ }
     const state = marketAlertState(platform);
     if (!state || (!state.fall && !state.turn)) return;
-    const { mk, drop, up, low, stored } = state;
+    const { mk, turnLow, stored } = state;
     const name = futbinPlatform(platform) === "pc" ? "PC" : "console";
     const pct = value => flipPct(value * 100, 1);
     let title;
@@ -11951,13 +11999,13 @@ function priceWatchMain(SCRIPT_VERSION) {
       const ts = state.turnState;
       const third = ts.confirm.uni != null && ts.confirm.uni > -0.01 ? L(`je gecheckte kaarten verkopen weer stabiel (${pct(ts.confirm.uni)})`, `your checked cards sell steady again (${pct(ts.confirm.uni)})`)
         : L(`fodder 84-88 terug op zijn week (${pct(ts.confirm.fod)})`, `fodder 84-88 back at its week (${pct(ts.confirm.fod)})`);
-      text = L(`Drie signalen eens: Index 100 (${name}, gemiddeld over 4u) ${pct(ts.index.rise)} boven de bodem na ${pct(ts.index.drop)}, ${Math.round(ts.breadth.up * 100)}% van je FUT.GG-lijst stijgt (24u), en ${third}. Tijd om weer naar kopen te kijken.`,
-        `Three signals agree: Index 100 (${name}, 4 h average) ${pct(ts.index.rise)} above the low after ${pct(ts.index.drop)}, ${Math.round(ts.breadth.up * 100)}% of your FUT.GG list is rising (24h), and ${third}. Time to look at buying again.`);
-      Object.assign(stored, { turnAt: Date.now(), lowT: low[0] });
+      text = L(`Drie signalen eens (${name}): de middelste speciale kaart staat ${pct(ts.index.now)} t.o.v. gisteren (was ${pct(ts.index.drop)}), ${Math.round(ts.breadth.up * 100)}% van je FUT.GG-lijst stijgt (24u), en ${third}. Tijd om weer naar kopen te kijken.`,
+        `Three signals agree (${name}): the middle special card is ${pct(ts.index.now)} vs yesterday (was ${pct(ts.index.drop)}), ${Math.round(ts.breadth.up * 100)}% of your FUT.GG list is rising (24h), and ${third}. Time to look at buying again.`);
+      Object.assign(stored, { turnAt: Date.now(), lowT: turnLow });
     } else {
       title = L("📉 Markt zakt hard", "📉 Market falling hard");
-      text = L(`Index 100 (${name}) ${pct(mk.s6)} in 6 uur (gemiddeld over 2u, nu ${mk.now.toFixed(1)}). Niet bijkopen; verkopen kan nog. Flip en fodder geven tot de draai geen KOPEN.`,
-        `Index 100 (${name}) ${pct(mk.s6)} in 6 hours (2 h average, now ${mk.now.toFixed(1)}). Don't buy more; you can still sell. Flip and fodder show no BUY until the turn.`);
+      text = L(`De middelste speciale kaart (${name}) staat ${pct(mk.d24)} t.o.v. gisteren rond deze tijd (${mk.n} kaarten). Niet bijkopen; verkopen kan nog. Flip geeft nu geen KOPEN.`,
+        `The middle special card (${name}) is ${pct(mk.d24)} vs yesterday at this time (${mk.n} cards). Don't buy more; you can still sell. Flip shows no BUY now.`);
       stored.fallAt = Date.now();
     }
     try { localStorage.setItem(MARKET_ALERT_KEY, JSON.stringify(stored)); } catch (_) { /* may repeat once */ }
@@ -11966,41 +12014,26 @@ function priceWatchMain(SCRIPT_VERSION) {
   }
 
   function marketText(platform) {
-    const mk = marketStats(platform);
-    if (!mk) return marketError && pcDevice() ? L(`📈 markt: ${marketError}`, `📈 market: ${marketError}`) : "";
     const p = value => (value == null ? "—" : flipPct(value * 100, 1));
-    const turn = marketTurn(platform);
-    const br = turn.breadth;
-    const tail = (br ? L(` · ${Math.round(br.up * 100)}% stijgt`, ` · ${Math.round(br.up * 100)}% rising`) : "")
-      + (turn.level === "confirmed" ? L(" · 📈 draai bevestigd", " · 📈 turn confirmed") : turn.level === "possible" ? L(" · 🔄 mogelijke draai", " · 🔄 possible turn")
-        : marketCrash(platform) ? L(" · 📉 crash", " · 📉 crash") : marketFalling(platform) ? L(" · 📉 zakt hard", " · 📉 falling hard") : "");
-    // The smoothed changes (2 h averages), the same numbers the "falling hard" bar uses; a single point when
-    // the history is too short for the average.
-    const c6 = mk.s6 != null ? mk.s6 : mk.ch6;
-    const c24 = mk.s24 != null ? mk.s24 : mk.ch24;
-    // When the index was fetched and when the pc fetches it next (every 30 min, only with the web app open).
-    const nextAt = mk.at + MARKET_REFRESH_MS;
-    const age = Date.now() - mk.at;
-    const errNow = pcDevice() ? (marketError ? [marketErrorAt, marketError] : null) : remoteMarketError;
-    const stale = age > MARKET_STALE_MS
-      ? L(` · ⚠️ verouderd (${Math.round(age / 60000)} min)${errNow && errNow[0] > mk.at ? `: ${errNow[1]}` : pcDevice() ? "" : ", staat je pc met de web app aan?"}`,
-        ` · ⚠️ stale (${Math.round(age / 60000)} min)${errNow && errNow[0] > mk.at ? `: ${errNow[1]}` : pcDevice() ? "" : ", is your pc on with the web app open?"}`)
-      : "";
-    const fetched = pcDevice() && getFlip().autoFutbin
-      ? L(` · opgehaald ${formatTime(mk.at)}, volgende ${nextAt <= Date.now() + 60000 ? "zo meteen" : "±" + formatTime(nextAt)}`,
-        ` · fetched ${formatTime(mk.at)}, next ${nextAt <= Date.now() + 60000 ? "any minute" : "±" + formatTime(nextAt)}`)
-      : L(` · opgehaald ${formatTime(mk.at)} (door je pc, elke 30 min)`, ` · fetched ${formatTime(mk.at)} (by your pc, every 30 min)`);
-    const text = L(`📈 Markt ${futbinPlatform(platform) === "pc" ? "PC" : "console"} ${mk.now.toFixed(1)} · 24u ${p(c24)} · 6u ${p(c6)}${tail}${fetched}${stale}`,
-      `📈 Market ${futbinPlatform(platform) === "pc" ? "PC" : "console"} ${mk.now.toFixed(1)} · 24h ${p(c24)} · 6h ${p(c6)}${tail}${fetched}${stale}`);
+    const name = futbinPlatform(platform) === "pc" ? "PC" : "console";
+    const mk = marketGroup(platform);
+    const index = marketStats(platform);
+    const indexText = index ? L(` · (Index 100, telt niet mee: ${index.now.toFixed(1)}, 24u ${p(index.s24 != null ? index.s24 : index.ch24)})`, ` · (Index 100, not used: ${index.now.toFixed(1)}, 24h ${p(index.s24 != null ? index.s24 : index.ch24)})`) : "";
+    const universe = universeTrend(platform);
     const help = [
-      L("Eén getal voor álle kaartprijzen samen (de FUTBIN-index). Een soort beurs van FC.", "One number for ALL card prices together (the FUTBIN index). A kind of stock market for FC."),
-      L("6u / 24u = hoeveel goedkoper (−) of duurder (+) alles is dan 6 of 24 uur geleden. Het neemt steeds het gemiddelde van 2 uur, zodat één rare uitschieter niet telt.", "6h / 24h = how much cheaper (−) or more expensive (+) everything is than 6 or 24 hours ago. It always takes a 2-hour average, so one odd spike doesn't count."),
-      br ? L(`${Math.round(br.up * 100)}% stijgt = van de kaarten in je lijst is ${Math.round(br.up * 100)}% duurder dan gisteren rond deze tijd. Meer dan de helft = goed teken.`, `${Math.round(br.up * 100)}% rising = ${Math.round(br.up * 100)}% of the cards in your list are dearer than yesterday at this time. More than half = good sign.`) : "",
-      L("📉 zakt hard = in 6 uur 3% of meer omlaag. Dan niet kopen: morgen is het waarschijnlijk goedkoper. Verkopen mag wel.", "📉 falling hard = down 3% or more in 6 hours. Then don't buy: it's probably cheaper tomorrow. Selling is fine."),
-      L("📈 draai bevestigd = de markt gaat weer omhoog: dan mag je weer kopen.", "📈 turn confirmed = the market is going up again: you can buy again."),
-      L("Je pc haalt dit elke 30 minuten op (alleen als de web app daar open staat).", "Your pc fetches this every 30 minutes (only while the web app is open there).")
-    ].filter(Boolean).join("\n");
-    return { text, help, key: "market" };
+      L("Eén getal per groep: hoeveel de MIDDELSTE kaart duurder of goedkoper is dan gisteren rond deze tijd (FUT.GG). Eén gekke prijs verandert dit niet.", "One number per group: how much dearer or cheaper the MIDDLE card is than yesterday at this time (FUT.GG). One odd price doesn't change it."),
+      L("Zakt licht = −3% of meer. Zakt hard = −6% of meer: niet kopen. Crash = −10% of meer.", "Falling lightly = −3% or worse. Falling hard = −6% or worse: don't buy. Crash = −10% or worse."),
+      L("Echte verkopen = hetzelfde, maar uit de FUTBIN-verkopen van je gecheckte kaarten (24 uur tegen de 24 uur ervoor). Dit loopt wat achter.", "Real sales = the same, but from the FUTBIN sales of your checked cards (24 hours vs the 24 before). It lags a bit."),
+      L("Index 100 = 100 gewone kaarten, ook van 350 coins. Eén zo'n kaart kan hem laten springen, daarom telt hij niet meer mee.", "Index 100 = 100 base cards, also 350-coin ones. One such card can make it jump, so it isn't used anymore.")
+    ].join("\n");
+    if (!mk) return { text: L(`📈 Markt ${name}: nog geen verse cijfers (je pc haalt ze elke 15 min op)${indexText}`, `📈 Market ${name}: no fresh numbers yet (your pc fetches them every 15 min)${indexText}`), help, key: "market" };
+    const groups = ["s", "i", "h"].map(group => marketGroup(platform, group)).filter(state => state && state.group !== "a").map(state => `${marketGroupName(state.group)} ${p(state.d24)}`).join(" · ");
+    const turn = marketTurn(platform);
+    const tail = (mk.up != null ? L(` · ${Math.round(mk.up * 100)}% stijgt`, ` · ${Math.round(mk.up * 100)}% rising`) : "")
+      + (universe != null ? L(` · echte verkopen ${p(universe)}`, ` · real sales ${p(universe)}`) : "")
+      + (turn.level === "confirmed" ? L(" · 📈 draai bevestigd", " · 📈 turn confirmed") : turn.level === "possible" ? L(" · 🔄 mogelijke draai", " · 🔄 possible turn") : "");
+    return { text: L(`📈 Markt ${name} in 24u: ${p(mk.d24)}${groups ? ` (${groups})` : ""}${tail} · gemeten ${formatTime(mk.at)}${indexText}`,
+      `📈 Market ${name} in 24h: ${p(mk.d24)}${groups ? ` (${groups})` : ""}${tail} · measured ${formatTime(mk.at)}${indexText}`), help, key: "market" };
   }
 
   // --- 72 h of real FUTBIN sales, from the same sales page (no extra request) -------------------------
@@ -12225,21 +12258,14 @@ function priceWatchMain(SCRIPT_VERSION) {
   }
   // Night of UK date D = 00:00-07:00 UK on D; its "yesterday" day price = D−1 (12-22 UK). Blocked nights
   // (judgement, review): Wed→Thu (rewards), Thu→Fri (promo), Sun→Mon (after Weekend League).
-  function indexBouncedYesterday(platform, now = Date.now()) {
-    const set = getMarket()[futbinPlatform(platform)];
-    if (!set || !set.live) return null;
+  // Yesterday around 10:00–12:00 UK the middle card was up vs 6 h earlier (the night): the night dip came back.
+  function nightBouncedYesterday(platform, now = Date.now()) {
     const yday = ukDateKey(now - 24 * 3600000);
-    const early = [];
-    const late = [];
-    set.live.forEach(([t, v]) => {
-      if (ukDateKey(t) !== yday) return;
+    const values = marketGroupPoints(platform).filter(([t, , , groups]) => {
       const hour = ukTime(t).hour;
-      if (hour >= 2 && hour < 6) early.push(v);
-      else if (hour >= 9 && hour < 12) late.push(v);
-    });
-    if (early.length < 4 || late.length < 4) return null;
-    const mean = list => list.reduce((a, b) => a + b, 0) / list.length;
-    return mean(late) / mean(early) - 1;
+      return ukDateKey(t) === yday && hour >= 10 && hour < 12 && Array.isArray(groups.a) && groups.a[1] != null;
+    }).map(point => point[3].a[1] / 100);
+    return values.length >= 2 ? values.reduce((a, b) => a + b, 0) / values.length : null;
   }
   function nightDip(card, fb, platform, now = Date.now()) {
     const uk = ukTime(now);
@@ -12247,9 +12273,9 @@ function priceWatchMain(SCRIPT_VERSION) {
     if (!fb || !(card.now >= 15000 && card.now <= 500000) || !(fb.salesPerDay >= 30)) return null;
     if (fb.trend != null && fb.trend < -0.03) return null;
     if (futbinYoung(fb) || (fb.h72 && fb.h72.state === "downLong")) return null;
-    const mk = marketStats(platform);
-    if (!mk || mk.s24 == null || mk.s24 <= -0.02 || marketCrash(platform) || buyFall(platform, now)) return null;
-    const bounce = onceNow(`bounce|${futbinPlatform(platform)}`, () => indexBouncedYesterday(platform, now));
+    const mk = marketGroup(platform, marketGroupOf(card), now);
+    if (!mk || mk.d24 <= MARKET_LIGHT || mk.fall || mk.crash) return null;
+    const bounce = onceNow(`bounce|${futbinPlatform(platform)}`, () => nightBouncedYesterday(platform, now));
     if (bounce == null || bounce < 0.015) return null;
     const entry = onceNow("dayPrices", dayPriceStore)[`${card.id}|${futbinPlatform(platform)}`];
     if (!entry) return null;
@@ -12624,6 +12650,7 @@ function priceWatchMain(SCRIPT_VERSION) {
       momentumData = { ...(momentumData || {}), [platform]: { at: Date.now(), cards: list } };
       try { localStorage.setItem(MOMENTUM_KEY, JSON.stringify(momentumData)); } catch (_) { /* memory only */ }
       breadthAdd(platform, list);
+      if (platform === getFlip().platform) marketAlert(platform).catch(() => {});
       futbinAutoTop("futgg").catch(error => console.warn(L("Price Watch: FUTBIN auto-check (momentum) mislukt.", "Price Watch: FUTBIN auto-check (momentum) failed."), error));
       return true;
     })()
@@ -12695,7 +12722,7 @@ function priceWatchMain(SCRIPT_VERSION) {
     const profit = Math.floor(sell * (1 - EA_TAX)) - buy;
     const pct = buy > 0 ? profit / buy * 100 : 0;
     const gap = buy > 0 ? card.now / buy - 1 : 1;
-    const marketRisky = marketCheck(card.m24 != null ? card.m24 / 100 : null, platform, warnings);
+    const marketRisky = marketCheck(card.m24 != null ? card.m24 / 100 : null, platform, warnings, card);
     const promo = promoWindow();
     if (promo) warnings.unshift(ft("w_promoWindow"));
     const clockRisky = clockCheck(pct, warnings);
@@ -13743,9 +13770,10 @@ function priceWatchMain(SCRIPT_VERSION) {
         : momentum
         ? (set ? ft("mStatus", { platform: state.platform === "pc" ? "PC" : "Console", n: shown.length, buy: count("buy"), near: count("near"), risk: count("risk"), unk: count("unk"), time: formatTime(set.at) }) : "")
         : (data ? ft("statusData", { platform: state.platform === "pc" ? "PC" : "Console", n: shown.length, buy: count("buy"), near: count("near"), risk: count("risk"), time: formatTime(data.fetchedAt) }) : "");
-      const crashNow = marketCrash(state.platform);
-      const fallNow = buyFall(state.platform);
-      const fallIgnored = ignoreFall() && marketFalling(state.platform);
+      const marketNow = marketGroup(state.platform, state.onlyIcons ? "i" : "a");
+      const crashNow = !!(marketNow && marketNow.crash);
+      const fallNow = marketNow && marketNow.fall && !ignoreFall() ? { worst: marketNow.d24 } : null;
+      const fallIgnored = ignoreFall() && marketNow && marketNow.fall;
       const turnNow = marketTurn(state.platform).level;
       let verdict;
       let tone;
@@ -13755,13 +13783,10 @@ function priceWatchMain(SCRIPT_VERSION) {
           : errorNow ? ft("statusFailed", { error: errorNow }) : meta ? L("Nog geen meta-lijst", "No meta list yet") : momentum ? ft("mEmpty") : ft("statusEmpty");
         tone = loadingNow ? "info" : "bad";
       } else if (crashNow) {
-        const mkAt = (marketStats(state.platform) || {}).at || 0;
-        const old = mkAt && Date.now() - mkAt > MARKET_STALE_MS ? L(` (index van ${formatTime(mkAt)})`, ` (index of ${formatTime(mkAt)})`) : "";
-        verdict = L(`📉 Markt crasht — niets kopen, wacht op de draai${old}`, `📉 Market is crashing — buy nothing, wait for the turn${old}`); tone = "bad";
+        verdict = L(`📉 Markt crasht (${flipPct(marketNow.d24 * 100, 1)} in 24u) — niets kopen, wacht op de draai`, `📉 Market is crashing (${flipPct(marketNow.d24 * 100, 1)} in 24h) — buy nothing, wait for the turn`); tone = "bad";
       }
       else if (fallNow) {
-        const nowPart = !fallNow.live && fallNow.s6 != null ? L(`, nu ${flipPct(fallNow.s6 * 100, 1)}`, `, now ${flipPct(fallNow.s6 * 100, 1)}`) : "";
-        verdict = L(`📉 Markt zakt hard (${flipPct(fallNow.worst * 100, 1)} in 6u${nowPart}) — niets bijkopen, verkopen kan nog`, `📉 Market falling hard (${flipPct(fallNow.worst * 100, 1)} in 6h${nowPart}) — don't buy more, you can still sell`);
+        verdict = L(`📉 Markt zakt hard (${flipPct(fallNow.worst * 100, 1)} in 24u) — niets bijkopen, verkopen kan nog`, `📉 Market falling hard (${flipPct(fallNow.worst * 100, 1)} in 24h) — don't buy more, you can still sell`);
         tone = "bad";
       }
       else if (count("buy")) {
@@ -13795,19 +13820,23 @@ function priceWatchMain(SCRIPT_VERSION) {
       clockChip.title = clock.title;
       verdictBox.appendChild(clockChip);
       status.appendChild(verdictBox);
-      const rebound = haveData && (crashNow || fallNow || fallIgnored) ? marketRebound(state.platform) : null;
-      if (rebound) {
-        const old = Date.now() - rebound.at > MARKET_STALE_MS ? L(` (index van ${formatTime(rebound.at)})`, ` (index of ${formatTime(rebound.at)})`) : "";
-        const numbers = L(`bodem ${formatTime(rebound.lowT)}: ${rebound.low.toFixed(1)} → nu ${rebound.now.toFixed(1)} (${flipPct(rebound.rise * 100, 1)})`,
-          `bottom ${formatTime(rebound.lowT)}: ${rebound.low.toFixed(1)} → now ${rebound.now.toFixed(1)} (${flipPct(rebound.rise * 100, 1)})`);
-        const text = rebound.level === "up" ? L("↗ Herstelt, nog niet zeker", "↗ Recovering, not certain yet") : rebound.level === "bit" ? L("↗ Herstelt een beetje", "↗ Recovering a little") : L("➡ Nog geen herstel", "➡ No recovery yet");
-        const reboundBox = el("div", `pt-fx-verdict pt-fx-verdict-${rebound.level === "none" ? "calm" : "maybe"}`, `${text} · ${numbers}${old}`);
-        const why = L("FUTBIN-index, middelste waarde per uur. Bodem = laagste uur van de laatste 8 uur. Alleen info: de koopregels veranderen niet.",
-          "FUTBIN index, middle value per hour. Bottom = lowest hour of the last 8 hours. Information only: the buy rules don't change.");
-        reboundBox.title = why;
-        detailLines.push(`${text}: ${why}`);
-        status.appendChild(reboundBox);
+      if (haveData && marketNow) {
+        // One plain line: how the middle card moved, and whether the fall is getting smaller.
+        const pct = value => flipPct(value * 100, 1);
+        const before = marketNow.before;
+        const down = marketNow.d24 <= MARKET_LIGHT;
+        const step = before && down ? marketNow.d24 - before.d24 : 0;
+        const what = marketNow.d24 >= 0.03 ? L("📈 Markt stijgt", "📈 Market rising") : down ? (marketNow.fall || marketNow.crash ? "" : L("📉 Markt zakt licht", "📉 Market falling lightly")) : L("➡ Markt stabiel", "➡ Market stable");
+        const trend = !before || !down ? "" : step >= 0.01 ? L(`↗ daling wordt kleiner (${formatTime(before.at)}: ${pct(before.d24)} → nu ${pct(marketNow.d24)})`, `↗ fall is getting smaller (${formatTime(before.at)}: ${pct(before.d24)} → now ${pct(marketNow.d24)})`)
+          : step <= -0.01 ? L(`↘ daling wordt groter (${formatTime(before.at)}: ${pct(before.d24)} → nu ${pct(marketNow.d24)})`, `↘ fall is getting bigger (${formatTime(before.at)}: ${pct(before.d24)} → now ${pct(marketNow.d24)})`) : L("➡ nog geen herstel", "➡ no recovery yet");
+        const text = [what ? `${what} (${pct(marketNow.d24)} in ${L("24u", "24h")})` : "", trend].filter(Boolean).join(" · ");
+        if (text) {
+          const marketBox = el("div", `pt-fx-verdict pt-fx-verdict-${marketNow.d24 >= 0.03 ? "good" : down ? "maybe" : "calm"}`, text);
+          marketBox.title = L(`De middelste van ${marketNow.n} kaarten (${marketGroupName(marketNow.group)}) t.o.v. gisteren rond deze tijd. Gemeten ${formatTime(marketNow.at)}.`, `The middle one of ${marketNow.n} cards (${marketGroupName(marketNow.group)}) vs yesterday at this time. Measured ${formatTime(marketNow.at)}.`);
+          status.appendChild(marketBox);
+        }
       }
+      status.appendChild(bestTimesBox());
       if (summary || detailLines.length) {
         const line = el("div", "pt-fx-summary", summary);
         line.append(" · ", futggTickChip());
@@ -16226,10 +16255,10 @@ function priceWatchMain(SCRIPT_VERSION) {
     const out = [];
     out.push(`PW-EXPORT transferlijst · ${new Date(now).toLocaleString("nl-NL", { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })} · ${futbinPlatform(platform).toUpperCase()}${version ? ` · v${version}` : ""}${lastTransferLoad ? ` · lijst geladen ${formatTime(lastTransferLoad)}` : ""}`);
     try {
-      const mk = marketStats(platform);
+      const mk = marketGroup(platform);
       const turn = marketTurn(platform);
       const parts = [];
-      if (mk) parts.push(`index 24u ${pct(mk.ch24)} · 6u ${pct(mk.ch6)} · vs dag ${pct(mk.vsDay)}`);
+      if (mk) parts.push(`middelste speciale kaart 24u ${pct(mk.d24)} · 6u ${pct(mk.d6)}`);
       parts.push(`draai: ${turn.level}${turn.breadth ? ` (${Math.round(turn.breadth.up * 100)}% specials stijgt)` : ""}`);
       if (promoWindow(now)) parts.push("promo-venster (do 17:00–vr 21:00 UK)");
       const promo = bigPromoNear(now);
@@ -17615,6 +17644,28 @@ body.pt-grid-mode .ui-layout-right li.listFUTItem .auction .label { display: non
 .pt-flip-card .pt-fx-clock-rewards { color: #f5c46b; }
 .pt-flip-card .pt-fx-clock-content { color: #ff8a80; }
 @media (max-width: 700px) { .pt-flip-card .pt-fx-clock { display: block; margin: 2px 0 0; } }
+.pt-flip-card .pt-fx-times { margin: 4px 0; }
+.pt-flip-card .pt-fx-times-btn { background: #1b2740; color: #c9d4e6; border: 1px solid #34435f; border-radius: 8px; padding: 5px 10px; font-size: 13px; font-weight: 600; cursor: pointer; }
+.pt-flip-card .pt-fx-times-body { margin-top: 6px; max-width: 640px; }
+.pt-flip-card .pt-fx-times-body[hidden] { display: none; }
+.pt-flip-card .pt-fx-times-row { padding: 6px 0 4px; border-top: 1px solid #2a3750; }
+.pt-flip-card .pt-fx-times-head { display: flex; flex-wrap: wrap; gap: 2px 14px; font-size: 13px; color: #c9d4e6; }
+.pt-flip-card .pt-fx-times-plots { display: grid; grid-template-columns: 2fr 3fr; gap: 16px; }
+.pt-flip-card .pt-fx-times-plot { position: relative; display: flex; gap: 2px; height: 104px; }
+.pt-flip-card .pt-fx-times-plot::before { content: ""; position: absolute; left: 0; right: 0; top: 40px; border-top: 1px solid #4a5a78; }
+.pt-flip-card .pt-fx-times-col { position: relative; flex: 1 1 0; min-width: 0; }
+.pt-flip-card .pt-fx-times-col:hover { background: rgba(255,255,255,.07); }
+.pt-flip-card .pt-fx-times-col i { position: absolute; left: 0; right: 0; margin: 0 auto; max-width: 22px; opacity: .55; }
+.pt-flip-card .pt-fx-times-col i.pt-fx-times-best { opacity: 1; }
+.pt-flip-card .pt-fx-times-col i.pt-fx-times-low { top: 41px; background: #3987e5; border-radius: 0 0 3px 3px; }
+.pt-flip-card .pt-fx-times-col i.pt-fx-times-high { bottom: 64px; background: #e66767; border-radius: 3px 3px 0 0; }
+.pt-flip-card .pt-fx-times-col b, .pt-flip-card .pt-fx-times-col span, .pt-flip-card .pt-fx-times-col em { position: absolute; left: 50%; transform: translateX(-50%); white-space: nowrap; font-size: 11px; font-style: normal; line-height: 13px; color: #c9d4e6; }
+.pt-flip-card .pt-fx-times-col b.pt-fx-times-vhigh { top: 1px; }
+.pt-flip-card .pt-fx-times-col b.pt-fx-times-vlow { top: 66px; }
+.pt-flip-card .pt-fx-times-col span { top: 80px; color: #8d9bb3; }
+.pt-flip-card .pt-fx-times-col em { top: 92px; font-size: 9px; line-height: 10px; }
+.pt-flip-card .pt-fx-times-none { align-self: center; font-size: 12px; color: #8d9bb3; }
+.pt-flip-card .pt-fx-times-note { font-size: 12px; color: #8d9bb3; margin-top: 5px; }
 .pt-flip-card .pt-fx-summary { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .pt-meta-head { display: flex; align-items: center; gap: 10px; margin-bottom: 6px; }
 .pt-meta-list { display: flex; flex-direction: column; gap: 6px; margin-top: 10px; }

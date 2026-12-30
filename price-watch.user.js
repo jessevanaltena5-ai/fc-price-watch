@@ -2,7 +2,7 @@
 // @name         FC Price Watch
 // @namespace    local.fc.price-watch
 // @author       Altenarista
-// @version      3.8.23
+// @version      3.8.24
 // @description  FC Price Watch met FUT.GG-PC-prijzen, PC-instapdoel, duidelijke zoekwaarschuwingen, handmatige live EA-BIN-scan met conservatieve limieten, stock-lijsten en QR-overdracht naar je telefoon.
 // @match        https://www.ea.com/*ultimate-team/web-app*
 // @match        https://www.easports.com/*ultimate-team/web-app*
@@ -11330,7 +11330,7 @@ function priceWatchMain(SCRIPT_VERSION) {
   }
   // Fodder has its own prices (the 15-min log of 84–88): median change vs 24 h ago, −8% or worse = falling hard.
   const FODDER_FALL = -0.08;
-  function fodderFall(platform, now = Date.now()) {
+  function fodderChange(platform, now = Date.now()) {
     const rows = getFodderHourly()[futbinPlatform(platform) === "pc" ? "pc" : "console"] || [];
     const last = rows[rows.length - 1];
     if (!last || now - last[0] > MARKET_GROUP_MAX_MS) return null;
@@ -11340,8 +11340,11 @@ function priceWatchMain(SCRIPT_VERSION) {
     const changes = [84, 85, 86, 87, 88].map(rating => FODDER_HOURLY_RATINGS.indexOf(rating) + 1)
       .filter(i => last[i] > 0 && before[i] > 0).map(i => last[i] / before[i] - 1).sort((a, b) => a - b);
     if (changes.length < 3) return null;
-    const value = changes[Math.floor(changes.length / 2)];
-    return value <= FODDER_FALL && !ignoreFall() ? { worst: value } : null;
+    return changes[Math.floor(changes.length / 2)];
+  }
+  function fodderFall(platform, now = Date.now()) {
+    const value = fodderChange(platform, now);
+    return value != null && value <= FODDER_FALL && !ignoreFall() ? { worst: value } : null;
   }
   // 🌙 "Ignore falling hard" (Flip toggle, 3.7.5): the night after a dear evening drops 3%+ in 6 h while the
   // market is level with yesterday; then the user wants normal 🟢/🟡. Ends by itself after 12 h. The push
@@ -11818,6 +11821,82 @@ function priceWatchMain(SCRIPT_VERSION) {
     box.append(button, body);
     return box;
   }
+  // 📊 Market (3.8.24): the numbers behind the traffic light, only when you open it. Plain words, one bar per group.
+  const MARKET_BOX_KEY = "pt_market_box_open_v1";
+  function marketBoxFill(body, platform) {
+    body.textContent = "";
+    const mk = marketGroup(platform);
+    if (!mk) { body.appendChild(el("div", "pt-fx-times-note", L("Nog geen verse cijfers (je pc haalt ze elke 15 min op).", "No fresh numbers yet (your pc fetches them every 15 min)."))); return; }
+    const amount = value => `${Math.abs(value * 100).toFixed(1).replace(".", L(",", "."))}%`;
+    const words = value => (Math.abs(value) < 0.0005 ? L("gelijk", "the same") : `${amount(value)} ${value < 0 ? L("goedkoper", "cheaper") : L("duurder", "dearer")}`);
+    const rows = [["s", L("Promokaarten", "Promo cards")], ["i", L("Iconen", "Icons")], ["h", "Heroes"]]
+      .map(([group, name]) => [name, marketGroup(platform, group), group]).filter(([, state, group]) => state && state.group === group).map(([name, state]) => [name, state.d24]);
+    const fodder = fodderChange(platform);
+    if (fodder != null) rows.push(["Fodder 84–88", fodder]);
+    const universe = universeTrend(platform);
+    if (universe != null) rows.push([L("Echt verkocht", "Really sold"), universe, L("FUTBIN-verkopen van je gecheckte kaarten: laatste 24 uur tegen de 24 uur ervoor. Loopt wat achter.", "FUTBIN sales of your checked cards: last 24 hours vs the 24 before. Lags a bit.")]);
+    const scale = Math.max(0.05, ...rows.map(row => Math.abs(row[1])));
+    body.appendChild(el("div", "pt-fx-times-head", L("Prijs t.o.v. gisteren rond deze tijd", "Price vs yesterday at this time")));
+    rows.forEach(([name, value, title]) => {
+      const row = el("div", "pt-fx-mk-row");
+      if (title) row.title = title;
+      const track = el("div", "pt-fx-mk-track");
+      const bar = el("i", value < 0 ? "pt-fx-mk-low" : "pt-fx-mk-high");
+      bar.style.width = `${Math.abs(value) / scale * 50}%`;
+      track.appendChild(bar);
+      row.append(el("span", "", name), track, el("span", "", words(value)));
+      body.appendChild(row);
+    });
+    if (mk.up != null) body.appendChild(el("div", "pt-fx-mk-line", L(`Van de 100 kaarten die bewegen, stijgen er ${Math.round(mk.up * 100)}.`, `Of every 100 cards that move, ${Math.round(mk.up * 100)} are rising.`)));
+    // The last 48 h of the middle card; it needs 3+ hours of readings.
+    const points = marketGroupPoints(platform).filter(point => Array.isArray(point[3].a) && point[3].a[0] != null && mk.at - point[0] <= 48 * 3600000).map(point => [point[0], point[3].a[0] / 100]);
+    if (points.length >= 6 && mk.at - points[0][0] >= 3 * 3600000) {
+      const top = Math.max(0.01, ...points.map(point => point[1]));
+      const bottom = Math.min(-0.06, ...points.map(point => point[1]));
+      const x = at => (at - points[0][0]) / (mk.at - points[0][0]) * 100;
+      const y = value => (top - value) / (top - bottom) * 60;
+      const ns = "http://www.w3.org/2000/svg";
+      const svg = document.createElementNS(ns, "svg");
+      svg.setAttribute("viewBox", "0 0 100 60");
+      svg.setAttribute("preserveAspectRatio", "none");
+      [[0, "pt-fx-mk-zero"], [MARKET_HARD[0], "pt-fx-mk-red"]].forEach(([value, cls]) => {
+        const line = document.createElementNS(ns, "line");
+        Object.entries({ x1: 0, x2: 100, y1: y(value), y2: y(value), class: cls }).forEach(([key, val]) => line.setAttribute(key, val));
+        svg.appendChild(line);
+      });
+      const path = document.createElementNS(ns, "polyline");
+      path.setAttribute("points", points.map(point => `${x(point[0]).toFixed(2)},${y(point[1]).toFixed(2)}`).join(" "));
+      svg.appendChild(path);
+      const chart = el("div", "pt-fx-mk-chart");
+      chart.appendChild(svg);
+      const ends = el("div", "pt-fx-mk-ends");
+      ends.append(el("span", "", `${new Date(points[0][0]).toLocaleDateString(L("nl-NL", "en-GB"), { weekday: "short" })} ${formatTime(points[0][0])}: ${words(points[0][1])}`), el("span", "", `${L("nu", "now")}: ${words(mk.d24)}`));
+      body.append(el("div", "pt-fx-mk-line", L("Verloop (grijze lijn = gelijk aan gisteren, onder de rode streep = niet kopen)", "Over time (grey line = same as yesterday, below the red line = don't buy)")), chart, ends);
+    }
+    body.appendChild(el("div", "pt-fx-times-note", L(`Steeds de middelste kaart van de groep (FUT.GG), gemeten ${formatTime(mk.at)}.`, `Always the middle card of the group (FUT.GG), measured ${formatTime(mk.at)}.`)));
+  }
+  function marketBox(platform) {
+    const box = el("div", "pt-fx-times");
+    const button = el("button", "pt-fx-times-btn");
+    button.type = "button";
+    const body = el("div", "pt-fx-times-body");
+    const show = open => {
+      button.textContent = `📊 ${L("Markt", "Market")} ${open ? "▴" : "▾"}`;
+      button.setAttribute("aria-expanded", String(open));
+      body.hidden = !open;
+      if (open) marketBoxFill(body, platform);
+    };
+    button.addEventListener("click", () => {
+      const open = body.hidden;
+      try { localStorage.setItem(MARKET_BOX_KEY, open ? "1" : "0"); } catch (_) { /* this time only */ }
+      show(open);
+    });
+    let open = false;
+    try { open = localStorage.getItem(MARKET_BOX_KEY) === "1"; } catch (_) { /* closed */ }
+    show(open);
+    box.append(button, body);
+    return box;
+  }
   // The clock in a flip verdict: the content hour and the first reward hour make a card risky, and so do
   // the 3 days before a big promo that pulled older cards down last year (until a day after it).
   function clockCheck(pct, warnings) {
@@ -12013,27 +12092,26 @@ function priceWatchMain(SCRIPT_VERSION) {
     relayCall("notify", { title, text }).catch(() => {}); // ntfy, when a topic is set
   }
 
+  // The market as a traffic light: what to do, no numbers (user: "braindead simple").
+  function marketLight(mk) {
+    if (mk.crash || (mk.fall && !ignoreFall())) return { tone: "bad", text: L("🔴 Markt: niet kopen. Prijzen zakken hard.", "🔴 Market: don't buy. Prices are dropping fast.") };
+    if (mk.fall) return { tone: "maybe", text: L("🌙 Markt zakt hard, maar jij hebt het alarm uitgezet.", "🌙 Market is dropping fast, but you turned the alarm off.") };
+    if (mk.light) return { tone: "maybe", text: L("🟡 Markt: koop alleen groene kaarten. Prijzen zakken een beetje.", "🟡 Market: only buy green cards. Prices are dropping a little.") };
+    return { tone: "good", text: L("🟢 Markt: rustig. Groene kaarten kopen mag.", "🟢 Market: calm. Buying green cards is fine.") };
+  }
   function marketText(platform) {
     const p = value => (value == null ? "—" : flipPct(value * 100, 1));
-    const name = futbinPlatform(platform) === "pc" ? "PC" : "console";
     const mk = marketGroup(platform);
-    const index = marketStats(platform);
-    const indexText = index ? L(` · (Index 100, telt niet mee: ${index.now.toFixed(1)}, 24u ${p(index.s24 != null ? index.s24 : index.ch24)})`, ` · (Index 100, not used: ${index.now.toFixed(1)}, 24h ${p(index.s24 != null ? index.s24 : index.ch24)})`) : "";
+    if (!mk) return { text: L("Markt: nog geen verse cijfers", "Market: no fresh numbers yet"), help: L("Je pc haalt ze elke 15 minuten op, zolang de web app daar open staat.", "Your pc fetches them every 15 minutes while the web app is open there."), key: "market" };
     const universe = universeTrend(platform);
-    const help = [
-      L("Eén getal per groep: hoeveel de MIDDELSTE kaart duurder of goedkoper is dan gisteren rond deze tijd (FUT.GG). Eén gekke prijs verandert dit niet.", "One number per group: how much dearer or cheaper the MIDDLE card is than yesterday at this time (FUT.GG). One odd price doesn't change it."),
-      L("Zakt licht = −3% of meer. Zakt hard = −6% of meer: niet kopen. Crash = −10% of meer.", "Falling lightly = −3% or worse. Falling hard = −6% or worse: don't buy. Crash = −10% or worse."),
-      L("Echte verkopen = hetzelfde, maar uit de FUTBIN-verkopen van je gecheckte kaarten (24 uur tegen de 24 uur ervoor). Dit loopt wat achter.", "Real sales = the same, but from the FUTBIN sales of your checked cards (24 hours vs the 24 before). It lags a bit."),
-      L("Index 100 = 100 gewone kaarten, ook van 350 coins. Eén zo'n kaart kan hem laten springen, daarom telt hij niet meer mee.", "Index 100 = 100 base cards, also 350-coin ones. One such card can make it jump, so it isn't used anymore.")
-    ].join("\n");
-    if (!mk) return { text: L(`📈 Markt ${name}: nog geen verse cijfers (je pc haalt ze elke 15 min op)${indexText}`, `📈 Market ${name}: no fresh numbers yet (your pc fetches them every 15 min)${indexText}`), help, key: "market" };
     const groups = ["s", "i", "h"].map(group => marketGroup(platform, group)).filter(state => state && state.group !== "a").map(state => `${marketGroupName(state.group)} ${p(state.d24)}`).join(" · ");
-    const turn = marketTurn(platform);
-    const tail = (mk.up != null ? L(` · ${Math.round(mk.up * 100)}% stijgt`, ` · ${Math.round(mk.up * 100)}% rising`) : "")
-      + (universe != null ? L(` · echte verkopen ${p(universe)}`, ` · real sales ${p(universe)}`) : "")
-      + (turn.level === "confirmed" ? L(" · 📈 draai bevestigd", " · 📈 turn confirmed") : turn.level === "possible" ? L(" · 🔄 mogelijke draai", " · 🔄 possible turn") : "");
-    return { text: L(`📈 Markt ${name} in 24u: ${p(mk.d24)}${groups ? ` (${groups})` : ""}${tail} · gemeten ${formatTime(mk.at)}${indexText}`,
-      `📈 Market ${name} in 24h: ${p(mk.d24)}${groups ? ` (${groups})` : ""}${tail} · measured ${formatTime(mk.at)}${indexText}`), help, key: "market" };
+    const help = [
+      L("🟢 = groene kaarten kopen mag", "🟢 = buying green cards is fine"),
+      L("🟡 = koop alleen groene kaarten", "🟡 = only buy green cards"),
+      L("🔴 = niet kopen, verkopen mag wel", "🔴 = don't buy, selling is fine"),
+      L(`Cijfers t.o.v. gisteren: ${groups || p(mk.d24)}${universe != null ? ` · echte verkopen ${p(universe)}` : ""} (${formatTime(mk.at)})`, `Numbers vs yesterday: ${groups || p(mk.d24)}${universe != null ? ` · real sales ${p(universe)}` : ""} (${formatTime(mk.at)})`)
+    ].join("\n");
+    return { text: marketLight(mk).text, help, key: "market" };
   }
 
   // --- 72 h of real FUTBIN sales, from the same sales page (no extra request) -------------------------
@@ -13783,10 +13861,10 @@ function priceWatchMain(SCRIPT_VERSION) {
           : errorNow ? ft("statusFailed", { error: errorNow }) : meta ? L("Nog geen meta-lijst", "No meta list yet") : momentum ? ft("mEmpty") : ft("statusEmpty");
         tone = loadingNow ? "info" : "bad";
       } else if (crashNow) {
-        verdict = L(`📉 Markt crasht (${flipPct(marketNow.d24 * 100, 1)} in 24u) — niets kopen, wacht op de draai`, `📉 Market is crashing (${flipPct(marketNow.d24 * 100, 1)} in 24h) — buy nothing, wait for the turn`); tone = "bad";
+        verdict = marketLight(marketNow).text; tone = "bad";
       }
       else if (fallNow) {
-        verdict = L(`📉 Markt zakt hard (${flipPct(fallNow.worst * 100, 1)} in 24u) — niets bijkopen, verkopen kan nog`, `📉 Market falling hard (${flipPct(fallNow.worst * 100, 1)} in 24h) — don't buy more, you can still sell`);
+        verdict = marketLight(marketNow).text;
         tone = "bad";
       }
       else if (count("buy")) {
@@ -13821,22 +13899,22 @@ function priceWatchMain(SCRIPT_VERSION) {
       verdictBox.appendChild(clockChip);
       status.appendChild(verdictBox);
       if (haveData && marketNow) {
-        // One plain line: how the middle card moved, and whether the fall is getting smaller.
-        const pct = value => flipPct(value * 100, 1);
+        // One traffic light line; in red the verdict above already says it. Only while falling: better or worse?
         const before = marketNow.before;
         const down = marketNow.d24 <= MARKET_LIGHT;
         const step = before && down ? marketNow.d24 - before.d24 : 0;
-        const what = marketNow.d24 >= 0.03 ? L("📈 Markt stijgt", "📈 Market rising") : down ? (marketNow.fall || marketNow.crash ? "" : L("📉 Markt zakt licht", "📉 Market falling lightly")) : L("➡ Markt stabiel", "➡ Market stable");
-        const trend = !before || !down ? "" : step >= 0.01 ? L(`↗ daling wordt kleiner (${formatTime(before.at)}: ${pct(before.d24)} → nu ${pct(marketNow.d24)})`, `↗ fall is getting smaller (${formatTime(before.at)}: ${pct(before.d24)} → now ${pct(marketNow.d24)})`)
-          : step <= -0.01 ? L(`↘ daling wordt groter (${formatTime(before.at)}: ${pct(before.d24)} → nu ${pct(marketNow.d24)})`, `↘ fall is getting bigger (${formatTime(before.at)}: ${pct(before.d24)} → now ${pct(marketNow.d24)})`) : L("➡ nog geen herstel", "➡ no recovery yet");
-        const text = [what ? `${what} (${pct(marketNow.d24)} in ${L("24u", "24h")})` : "", trend].filter(Boolean).join(" · ");
+        const light = marketLight(marketNow);
+        const trend = step >= 0.01 ? L("Het wordt al beter.", "It's getting better.") : step <= -0.01 ? L("Het wordt nog erger.", "It's getting worse.") : "";
+        const text = [crashNow || fallNow ? "" : light.text, trend].filter(Boolean).join(" ");
         if (text) {
-          const marketBox = el("div", `pt-fx-verdict pt-fx-verdict-${marketNow.d24 >= 0.03 ? "good" : down ? "maybe" : "calm"}`, text);
-          marketBox.title = L(`De middelste van ${marketNow.n} kaarten (${marketGroupName(marketNow.group)}) t.o.v. gisteren rond deze tijd. Gemeten ${formatTime(marketNow.at)}.`, `The middle one of ${marketNow.n} cards (${marketGroupName(marketNow.group)}) vs yesterday at this time. Measured ${formatTime(marketNow.at)}.`);
+          const marketBox = el("div", `pt-fx-verdict pt-fx-verdict-${light.tone}`, text);
+          marketBox.title = L(`${flipPct(marketNow.d24 * 100, 1)} t.o.v. gisteren rond deze tijd`, `${flipPct(marketNow.d24 * 100, 1)} vs yesterday at this time`);
           status.appendChild(marketBox);
         }
       }
-      status.appendChild(bestTimesBox());
+      const boxes = el("div", "pt-fx-boxes");
+      boxes.append(marketBox(state.platform), bestTimesBox());
+      status.appendChild(boxes);
       if (summary || detailLines.length) {
         const line = el("div", "pt-fx-summary", summary);
         line.append(" · ", futggTickChip());
@@ -17646,6 +17724,23 @@ body.pt-grid-mode .ui-layout-right li.listFUTItem .auction .label { display: non
 @media (max-width: 700px) { .pt-flip-card .pt-fx-clock { display: block; margin: 2px 0 0; } }
 .pt-flip-card .pt-fx-times { margin: 4px 0; }
 .pt-flip-card .pt-fx-times-btn { background: #1b2740; color: #c9d4e6; border: 1px solid #34435f; border-radius: 8px; padding: 5px 10px; font-size: 13px; font-weight: 600; cursor: pointer; }
+.pt-flip-card .pt-fx-boxes { display: flex; flex-wrap: wrap; gap: 6px 8px; margin: 4px 0; }
+.pt-flip-card .pt-fx-boxes .pt-fx-times { display: contents; }
+.pt-flip-card .pt-fx-boxes .pt-fx-times-body { order: 1; flex: 0 1 100%; min-width: 0; }
+.pt-flip-card .pt-fx-mk-row { display: grid; grid-template-columns: 100px minmax(60px, 1fr) 118px; gap: 10px; align-items: center; font-size: 13px; line-height: 22px; color: #c9d4e6; }
+.pt-flip-card .pt-fx-mk-track { position: relative; height: 12px; }
+.pt-flip-card .pt-fx-mk-track::before { content: ""; position: absolute; left: 50%; top: -3px; bottom: -3px; border-left: 1px solid #4a5a78; }
+.pt-flip-card .pt-fx-mk-track i { position: absolute; top: 0; bottom: 0; min-width: 1px; }
+.pt-flip-card .pt-fx-mk-track i.pt-fx-mk-low { right: 50%; background: #3987e5; border-radius: 3px 0 0 3px; }
+.pt-flip-card .pt-fx-mk-track i.pt-fx-mk-high { left: 50%; background: #e66767; border-radius: 0 3px 3px 0; }
+.pt-flip-card .pt-fx-mk-line { font-size: 13px; color: #c9d4e6; margin-top: 6px; }
+.pt-flip-card .pt-fx-mk-chart { height: 64px; margin-top: 4px; }
+.pt-flip-card .pt-fx-mk-chart svg { display: block; width: 100%; height: 100%; overflow: visible; }
+.pt-flip-card .pt-fx-mk-chart line, .pt-flip-card .pt-fx-mk-chart polyline { fill: none; vector-effect: non-scaling-stroke; stroke-width: 1; }
+.pt-flip-card .pt-fx-mk-chart .pt-fx-mk-zero { stroke: #4a5a78; }
+.pt-flip-card .pt-fx-mk-chart .pt-fx-mk-red { stroke: #ff8a80; stroke-dasharray: 4 4; }
+.pt-flip-card .pt-fx-mk-chart polyline { stroke: #3987e5; stroke-width: 2; stroke-linejoin: round; }
+.pt-flip-card .pt-fx-mk-ends { display: flex; justify-content: space-between; gap: 10px; font-size: 12px; color: #8d9bb3; margin-top: 3px; }
 .pt-flip-card .pt-fx-times-body { margin-top: 6px; max-width: 640px; }
 .pt-flip-card .pt-fx-times-body[hidden] { display: none; }
 .pt-flip-card .pt-fx-times-row { padding: 6px 0 4px; border-top: 1px solid #2a3750; }

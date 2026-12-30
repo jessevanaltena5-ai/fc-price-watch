@@ -2,7 +2,7 @@
 // @name         FC Price Watch
 // @namespace    local.fc.price-watch
 // @author       Altenarista
-// @version      3.8.26
+// @version      3.8.27
 // @description  FC Price Watch met FUT.GG-PC-prijzen, PC-instapdoel, duidelijke zoekwaarschuwingen, handmatige live EA-BIN-scan met conservatieve limieten, stock-lijsten en QR-overdracht naar je telefoon.
 // @match        https://www.ea.com/*ultimate-team/web-app*
 // @match        https://www.easports.com/*ultimate-team/web-app*
@@ -13014,10 +13014,9 @@ function priceWatchMain(SCRIPT_VERSION) {
   }
 
   // Momentum rows for the current platform, biggest 24 h dip first, with your max price and min profit.
-  // 👑 Icons (v3.8.16): icons sell only 3–60 times a day, so the normal "Min sales" hid them all. They get
-  // their own low bar (ICON_MIN_SALES) and a 👑 view: icons only, sorted by how close "now" is to the
+  // 👑 Icons (v3.8.16): a view with icons only ("Min sales" counts for icons too since 3.8.27, user request;
+  // icons often sell just 3–60 times a day), sorted by how close "now" is to the
   // FUTBIN low (P10 of the sales). Below the low by more than 5% = suspect (FUT.GG price may lag): check BIN.
-  const ICON_MIN_SALES = 5;
   function flipIsIcon(card) {
     return !!card && (card.icon != null ? !!card.icon : /\bicon/i.test(card.rarity || ""));
   }
@@ -13179,8 +13178,8 @@ function priceWatchMain(SCRIPT_VERSION) {
     const iconCheck = el("input");
     iconCheck.type = "checkbox";
     iconBox.append(iconCheck, el("span", "pt-muted", L("👑 Iconen", "👑 Icons")));
-    iconBox.title = L("Alleen iconen, van alle bronnen, gesorteerd op hoe dicht ze bij hun low zitten (P10 van de FUTBIN-verkopen). 👑 op low = 0–5% eronder, 👑 onder low = meer dan 5% eronder: verdacht, check zelf de laagste BIN. Iconen hoeven maar " + ICON_MIN_SALES + " verkopen per dag voor 'Min. verkopen'.",
-      "Icons only, from all sources, sorted by how close they are to their low (P10 of the FUTBIN sales). 👑 at low = 0–5% under, 👑 under low = more than 5% under: suspect, check the lowest BIN yourself. Icons need only " + ICON_MIN_SALES + " sales a day for 'Min sales'.");
+    iconBox.title = L("Alleen iconen, van alle bronnen, gesorteerd op hoe dicht ze bij hun low zitten (P10 van de FUTBIN-verkopen). 👑 op low = 0–5% eronder, 👑 onder low = meer dan 5% eronder: verdacht, check zelf de laagste BIN. 'Min. verkopen' geldt ook voor iconen: zet hem lager als je er te weinig ziet.",
+      "Icons only, from all sources, sorted by how close they are to their low (P10 of the FUTBIN sales). 👑 at low = 0–5% under, 👑 under low = more than 5% under: suspect, check the lowest BIN yourself. 'Min sales' counts for icons too: lower it if you see too few.");
     iconCheck.addEventListener("change", () => { update(state => { state.onlyIcons = iconCheck.checked; }); if (iconCheck.checked) loadMomentum(false); });
     const fallBox = el("label", "pt-fx-toggle");
     const fallCheck = el("input");
@@ -13989,7 +13988,11 @@ function priceWatchMain(SCRIPT_VERSION) {
         : "";
       if (filterText.trim()) shown = shown.filter(matchesFilter);
       // Min sales (display only, after the signal log): hide checked cards with too few FUTBIN sales in 24 h.
-      if (state.minSales > 0) shown = shown.filter(row => !row.calc.futbin || Number(row.calc.futbin.sales24) >= (flipIsIcon(row.card) ? Math.min(state.minSales, ICON_MIN_SALES) : state.minSales));
+      // The raw check is used, so cards with too few sales for a price (calc.futbin empty) are hidden as well.
+      if (state.minSales > 0) shown = shown.filter(row => {
+        const fb = row.calc.futbin || futbinSalesFor(row.card, state.platform);
+        return !fb || Number(fb.sales24) >= state.minSales;
+      });
 
       // FUTBIN chip: progress of the list (checked / all) and a click = check the real sales now.
       const paused = state.autoFutbin && Date.now() < futbinAutoPause;

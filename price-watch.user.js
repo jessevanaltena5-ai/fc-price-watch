@@ -2,7 +2,7 @@
 // @name         FC Price Watch
 // @namespace    local.fc.price-watch
 // @author       Altenarista
-// @version      3.8.27
+// @version      3.8.28
 // @description  FC Price Watch met FUT.GG-PC-prijzen, PC-instapdoel, duidelijke zoekwaarschuwingen, handmatige live EA-BIN-scan met conservatieve limieten, stock-lijsten en QR-overdracht naar je telefoon.
 // @match        https://www.ea.com/*ultimate-team/web-app*
 // @match        https://www.easports.com/*ultimate-team/web-app*
@@ -760,7 +760,11 @@ function priceWatchMain(SCRIPT_VERSION) {
         });
       }
     } catch (_) { /* Static player data is not always available during startup. */ }
+    // A special (id above 0xFFFFFF) without its own price must stay unpriced: the base id is the gold card
+    // (1 Jan 2027: TOTW Kramarić, extinct, showed the 650 of his gold card).
+    const special = Number(definitionId) > 0xFFFFFF;
     for (const id of [...new Set(ids)]) {
+      if (special && id <= 0xFFFFFF) continue;
       const price = futggPrices[String(id)];
       if (Number.isFinite(price) && price > 0) return { price, id };
     }
@@ -8385,6 +8389,19 @@ function priceWatchMain(SCRIPT_VERSION) {
     openFilters(criteria, null);
   }
 
+  // 📦 TOTW stock: one filter for every Team of the Week card (rarity 3) up to your max. The user searches;
+  // the ✋ pad on the filter screen raises the min bid for fresh results (only without a running round).
+  function prepareTotwSearch(max, mode) {
+    if (run) stopRun();
+    const criteria = baseCriteria();
+    const special = SearchLevel.SPECIAL || SearchLevel.SP;
+    if (special) criteria.level = special;
+    criteria.rarities = [3];
+    if (mode === "bid") criteria.maxBid = max;
+    else criteria.maxBuy = max;
+    openFilters(criteria, null);
+  }
+
   async function updateFodderInventory() {
     if (fodderInventoryProgress) return;
     const ratings = fodderRatings();
@@ -9269,6 +9286,34 @@ function priceWatchMain(SCRIPT_VERSION) {
     cycleAll.addEventListener("click", () => startFodderCycle(cycleSelection()));
     controls.append(range, modeLabel, clubStockLabel, clubMarketLabel, cycleAll, refresh, inventory, futbin);
 
+    // 📦 TOTW: your own max price, one filter for all TOTW cards (user request 1 Jan 2027).
+    const totwRow = el("div", "pt-stock-list-buttons");
+    totwRow.style.flexBasis = "100%";
+    const totwLabel = el("label", "pt-goal");
+    const totwMax = el("input", "pt-target-input");
+    totwMax.inputMode = "numeric";
+    totwMax.style.width = "90px";
+    totwMax.placeholder = L("bijv. 13750", "e.g. 13750");
+    totwMax.title = L("Je max prijs voor elke TOTW-kaart", "Your max price for any TOTW card");
+    totwLabel.append(el("span", "pt-muted", L("📦 TOTW · max prijs", "📦 TOTW · max price")), totwMax);
+    const totwGo = el("button", "pt-watch-refresh", L("🔍 Alle TOTW's", "🔍 All TOTWs"));
+    totwGo.type = "button";
+    totwGo.title = L("Zet één filter klaar: alle TOTW-kaarten tot je max prijs (Direct kopen of Bieden, zoals bij \"Zoeken op\"). Zoeken en kopen doe je zelf.", "Sets up one filter: all TOTW cards up to your max price (Buy Now or Bid, as in \"Search by\"). You search and buy yourself.");
+    const totwNote = el("span", "pt-muted");
+    const readTotwMax = () => { const value = parsePrice(totwMax.value); return value ? roundDownToStep(value) : null; };
+    totwMax.addEventListener("change", () => { getFodder().totwMax = readTotwMax(); saveFodder(); });
+    totwGo.addEventListener("click", () => {
+      const max = readTotwMax();
+      if (!max) { showToast(L("Vul eerst je max prijs voor TOTW in", "Enter your TOTW max price first"), false); return; }
+      try {
+        prepareTotwSearch(max, getFodder().mode);
+      } catch (error) {
+        console.error("Price Watch:", error);
+        showToast(L("TOTW-filter klaarzetten mislukt", "Setting up the TOTW filter failed"), false);
+      }
+    });
+    totwRow.append(totwLabel, totwGo, totwNote);
+
     // Ticked ratings; until you tick something yourself: every rating with a target.
     function cycleSelection() {
       const state = getFodder();
@@ -9277,7 +9322,7 @@ function priceWatchMain(SCRIPT_VERSION) {
         ? ratings.filter(rating => state.cycleWith.includes(rating))
         : ratings.filter(rating => (state.targets[rating] || {}).max);
     }
-    toolbar.append(heading, controls);
+    toolbar.append(heading, controls, totwRow);
 
     const table = el("table", "pt-watch-table pt-fodder-table");
     const head = el("tr");
@@ -9306,6 +9351,8 @@ function priceWatchMain(SCRIPT_VERSION) {
       from.value = state.from;
       to.value = state.to;
       mode.value = state.mode === "bin" ? "bin" : "bid";
+      totwMax.value = state.totwMax || "";
+      totwNote.textContent = state.totwMax ? L(`winst vanaf ${priceFormat.format(roundUpToStep(state.totwMax / (1 - EA_TAX)))}`, `profit from ${priceFormat.format(roundUpToStep(state.totwMax / (1 - EA_TAX)))}`) : "";
       refresh.disabled = fodderMarketLoading;
       inventory.disabled = !!fodderInventoryProgress;
       inventory.textContent = fodderInventoryProgress ? `📦 ${fodderInventoryProgress}` : L("📦 Voorraad bijwerken", "📦 Update stock");
@@ -14612,7 +14659,7 @@ function priceWatchMain(SCRIPT_VERSION) {
       }
       const picks = cards
         .filter(card => card.r >= rLow && card.r <= rHigh)
-        .map(card => ({ card, price: (geniePrice(card.id) || {}).price || 0 }))
+        .map(card => ({ card, price: Number(futggPrices[String(card.id)]) || 0 })) // only this version's own price
         .filter(item => item.price > 0)
         .sort((a, b) => a.price - b.price || b.card.r - a.card.r)
         .slice(0, size);

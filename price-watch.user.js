@@ -2,7 +2,7 @@
 // @name         FC Price Watch
 // @namespace    local.fc.price-watch
 // @author       Altenarista
-// @version      3.8.29
+// @version      3.8.30
 // @description  FC Price Watch met FUT.GG-PC-prijzen, PC-instapdoel, duidelijke zoekwaarschuwingen, handmatige live EA-BIN-scan met conservatieve limieten, stock-lijsten en QR-overdracht naar je telefoon.
 // @match        https://www.ea.com/*ultimate-team/web-app*
 // @match        https://www.easports.com/*ultimate-team/web-app*
@@ -5021,7 +5021,7 @@ function priceWatchMain(SCRIPT_VERSION) {
     return ids.includes(searchTarget.id) ? "right" : "other";
   }
   function markSearchVersion(root, item) {
-    root.querySelectorAll(".pt-version-tag").forEach(node => node.remove());
+    root.querySelectorAll(".pt-version-tag:not(.pt-cheapest-tag)").forEach(node => node.remove());
     const version = searchVersion(item);
     root.classList.toggle("pt-version-other", version === "other");
     if (!version) return;
@@ -5047,7 +5047,11 @@ function priceWatchMain(SCRIPT_VERSION) {
   }
   // Your own tap in the results ends the auto pick for this result set (your choice stays).
   document.addEventListener("pointerdown", event => {
-    if (event.isTrusted && event.target && event.target.closest && event.target.closest(".SearchResults")) cheapestUserTouched = true;
+    if (!event.isTrusted || !event.target || !event.target.closest) return;
+    const inResults = event.target.closest(".SearchResults");
+    if (inResults) cheapestUserTouched = true;
+    if (inResults && event.target.closest("button")) cheapestPagedAt = Date.now(); // next / previous page
+    if (IS_PHONE && cheapestTries) cheapestUserTouched = true; // after the auto open: any tap (e.g. back) ends it
   }, true);
   function cheapestBinRow() {
     const rows = [...document.querySelectorAll(".SearchResults li.listFUTItem")].filter(li => li.offsetParent);
@@ -5059,7 +5063,7 @@ function priceWatchMain(SCRIPT_VERSION) {
     if (!entries.length) return null;
     const key = entries.map(entry => entry.auction.tradeId).join(",");
     entries.sort((a, b) => a.price - b.price || a.index - b.index); // same price: the first (least time left)
-    return { key, li: entries[0].li, price: entries[0].price, rows: rows.length };
+    return { key, li: entries[0].li, price: entries[0].price, rows: rows.length, id: String(entries[0].auction.tradeId), ids: entries.map(entry => String(entry.auction.tradeId)) };
   }
   function tapRow(li) {
     const target = li.querySelector(".rowContent") || li;
@@ -5074,12 +5078,52 @@ function priceWatchMain(SCRIPT_VERSION) {
     // EA wants a click on some builds: only when the tap did not select it yet.
     window.setTimeout(() => { if (li.isConnected && !li.classList.contains("selected")) fire(MouseEvent, "click"); }, 120);
   }
+  // Phone (3.8.30): a tap opens the card full screen, so back → list drawn again → opened again (4×, per page).
+  // Now: results on one page = the cheapest opens once (snipe); more pages = it is only marked green, never
+  // opened. A listing that was already on screen never opens by itself again.
+  let cheapestPagedAt = 0;
+  const cheapestSeen = new Set();
+  function resultsPaged(rows) {
+    return rows >= 20 || Date.now() - cheapestPagedAt < 15000 || [...document.querySelectorAll(".SearchResults button.next, .SearchResults button.prev")]
+      .some(button => button.offsetParent && !button.disabled && !button.classList.contains("disabled") && getComputedStyle(button).visibility !== "hidden");
+  }
+  function markCheapest(li) {
+    document.querySelectorAll(".pt-cheapest-row").forEach(node => {
+      if (node === li) return;
+      node.classList.remove("pt-cheapest-row");
+      node.querySelectorAll(".pt-cheapest-tag").forEach(tag => tag.remove());
+    });
+    if (!li) return;
+    li.classList.add("pt-cheapest-row");
+    if (!li.querySelector(".pt-cheapest-tag")) (li.querySelector(".entityContainer") || li).appendChild(el("div", "pt-version-tag pt-cheapest-tag", L("💰 laagste op deze pagina", "💰 lowest on this page")));
+  }
+  function phoneCheapest(best) {
+    markCheapest(best.li);
+    if (best.key !== cheapestSetKey) {
+      const fresh = !cheapestSeen.has(best.id);
+      cheapestSetKey = best.key;
+      cheapestTries = 0;
+      cheapestUserTouched = false;
+      if (cheapestSeen.size > 2000) cheapestSeen.clear();
+      best.ids.forEach(id => cheapestSeen.add(id));
+      cheapestDone = !fresh || resultsPaged(best.rows);
+      if (fresh && cheapestDone) best.li.scrollIntoView({ block: "center" });
+    }
+    if (cheapestDone || cheapestUserTouched) return;
+    if (best.li.classList.contains("selected") || cheapestTries >= 2) { cheapestDone = true; return; }
+    cheapestTries++;
+    tapRow(best.li);
+  }
   // Runs after each page of results and every second: a new result set starts over; EA's own first-row
   // selection that comes in later is corrected (at most 4 taps), until you tap a card yourself.
   function selectCheapestBin() {
     if (!cheapestOn) return;
     const best = cheapestBinRow();
-    if (!best) return;
+    if (!best) {
+      if (IS_PHONE && cheapestTries) cheapestDone = true; // the card is open: never again for this list
+      return;
+    }
+    if (IS_PHONE) { phoneCheapest(best); return; }
     if (best.key !== cheapestSetKey) {
       cheapestSetKey = best.key;
       cheapestTries = 0;
@@ -5113,16 +5157,21 @@ function priceWatchMain(SCRIPT_VERSION) {
         try { localStorage.setItem(CHEAPEST_KEY, cheapestOn ? "1" : "0"); } catch (_) { /* this session only */ }
         cheapestSetKey = "";
         if (cheapestOn) selectCheapestBin();
+        else markCheapest(null);
         drawCheapestButton();
       });
       document.body.appendChild(cheapestButton);
     }
-    const visible = [...document.querySelectorAll(".SearchResults li.listFUTItem")].some(li => li.offsetParent);
+    let visible = [...document.querySelectorAll(".SearchResults li.listFUTItem")].some(li => li.offsetParent);
+    // Phone: also on the opened card (the list is hidden then), so you can switch it off there.
+    if (!visible && IS_PHONE) { try { visible = !!freeFiltersBehind(); } catch (_) { /* app not ready */ } }
     cheapestButton.style.display = visible ? "" : "none";
     cheapestButton.classList.toggle("pt-grid-toggle-on", cheapestOn);
     const text = cheapestOn ? L("💰 Goedkoopste aan", "💰 Cheapest on") : L("💰 Goedkoopste", "💰 Cheapest");
     if (cheapestButton.textContent !== text) cheapestButton.textContent = text;
-    cheapestButton.title = cheapestOn
+    cheapestButton.title = cheapestOn && IS_PHONE
+      ? L("Past alles op één pagina, dan gaat de laagste Buy Now één keer open. Bij meer pagina's wordt hij alleen groen gemarkeerd. Klik = uit.", "If everything fits on one page, the lowest Buy Now opens once. With more pages it is only marked green. Click = off.")
+      : cheapestOn
       ? L("Bij nieuwe zoekresultaten wordt de kaart met de laagste Buy Now geselecteerd; jij drukt zelf op Buy Now. Klik = uit.", "On new search results the card with the lowest Buy Now is selected; you press Buy Now yourself. Click = off.")
       : L("Uit. Klik = bij nieuwe zoekresultaten de laagste Buy Now selecteren (jij drukt zelf op Buy Now).", "Off. Click = select the lowest Buy Now on new search results (you press Buy Now yourself).");
   }
@@ -17579,6 +17628,7 @@ function priceWatchMain(SCRIPT_VERSION) {
 .pt-leaks-msg { font-size: 12px; margin-top: 6px; }
 .pt-leaks-item { display: flex; align-items: center; gap: 6px; font-size: 13px; margin-top: 6px; flex-wrap: wrap; }
 .pt-leaks-x { margin-left: auto; }
+li.pt-cheapest-row.listFUTItem { outline: 2px solid #5fd38d !important; outline-offset: -2px; } .pt-cheapest-tag { color: #5fd38d; }
 .pt-version-tag { font-size: 12px; font-weight: 700; margin-top: 3px; line-height: 1.3; }
 .pt-version-right { color: #5fd38d; } .pt-version-other .pt-version-tag { color: #f4a35d; }
 li.pt-version-other .entityContainer, li.pt-version-other .rowContent { opacity: 0.55; }

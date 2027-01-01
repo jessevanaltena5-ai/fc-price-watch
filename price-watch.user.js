@@ -2,7 +2,7 @@
 // @name         FC Price Watch
 // @namespace    local.fc.price-watch
 // @author       Altenarista
-// @version      3.8.28
+// @version      3.8.29
 // @description  FC Price Watch met FUT.GG-PC-prijzen, PC-instapdoel, duidelijke zoekwaarschuwingen, handmatige live EA-BIN-scan met conservatieve limieten, stock-lijsten en QR-overdracht naar je telefoon.
 // @match        https://www.ea.com/*ultimate-team/web-app*
 // @match        https://www.easports.com/*ultimate-team/web-app*
@@ -7439,7 +7439,8 @@ function priceWatchMain(SCRIPT_VERSION) {
       if (!run || run.listId !== listId) { renderRunBar(); return; } // stopped with ✕ while loading
       const price = player => (geniePrice(player.definitionId) || { price: 0 }).price;
       // Fodder cycles: cheapest first. Snipe lists: "higher cost cards first".
-      if (list.fodderRating) list.players.sort((a, b) => (a.rating || 0) - (b.rating || 0) || price(a) - price(b));
+      if (list.fodderRating && !list.totwStock) list.players.sort((a, b) => (a.rating || 0) - (b.rating || 0) || price(a) - price(b));
+      else if (list.totwStock) list.players.sort((a, b) => price(a) - price(b)); // cheapest first, whatever the rating
       else list.players.sort((a, b) => price(b) - price(a));
       saveStock();
     }
@@ -8290,7 +8291,7 @@ function priceWatchMain(SCRIPT_VERSION) {
   function refreshFodderCyclePicks(list) {
     if (!list || !list.fodderRatings || list.watchRun) return null;
     const state = getFodder();
-    const players = list.fodderRatings.flatMap(rating => {
+    const players = list.totwStock ? totwStockPlayers(list.totwStock, clubOwnedIds()) : list.fodderRatings.flatMap(rating => {
       const target = (state.targets[rating] || {}).max || null;
       return picksFor(rating, list.clubStock ? clubOwnedIds() : null, !!list.clubMarket).map(item => cyclePlayerFor(item, rating, target, !!list.clubMarket));
     });
@@ -8369,7 +8370,7 @@ function priceWatchMain(SCRIPT_VERSION) {
   // Ratings of the active fodder cycle, to highlight them on the Fodder screen.
   function activeCycleRatings() {
     const list = run && getStock().find(item => item.id === run.listId);
-    return list && list.fodderRating ? list.fodderRatings || [list.fodderRating] : [];
+    return list && list.fodderRating && !list.totwStock ? list.fodderRatings || [list.fodderRating] : [];
   }
 
   function fodderLevel(rating) {
@@ -8400,6 +8401,56 @@ function priceWatchMain(SCRIPT_VERSION) {
     if (mode === "bid") criteria.maxBid = max;
     else criteria.maxBuy = max;
     openFilters(criteria, null);
+  }
+
+  // 🏠 TOTW club stock: player by player, every TOTW you don't have yet, all with your own max BIN. Only cards
+  // with an own FUT.GG price up to max × 1.1 (dearer or extinct ones would only give empty searches).
+  function totwStockPicks(max) {
+    const saved = readJson(TOTW_KEY, null);
+    const limit = max * FODDER_TARGET_RANGE;
+    return ((saved && saved.cards) || [])
+      .map(card => ({ card, price: Number(futggPrices[String(card.id)]) || 0 }))
+      .filter(item => item.price > 0 && item.price <= limit)
+      .sort((a, b) => a.price - b.price || b.card.r - a.card.r);
+  }
+  function totwStockPlayers(max, owned) {
+    return totwStockPicks(max).filter(item => !owned.has(item.card.id))
+      .map(item => ({ definitionId: item.card.id, name: `${item.card.name} ${item.card.r} TOTW`, rating: item.card.r, special: true, rarity: 3, fixedMax: max }));
+  }
+  let totwStockBusy = false;
+  async function startTotwStock(max) {
+    if (totwStockBusy) return;
+    totwStockBusy = true;
+    listeners.forEach(listener => listener());
+    try {
+      await loadTotwCards(false);
+      if (!futggPricesAt) await refreshFutggPrices(true);
+      const picks = totwStockPicks(max);
+      if (!picks.length) { showToast(L(`Geen TOTW's rond ${priceFormat.format(max)} gevonden`, `No TOTWs found around ${priceFormat.format(max)}`), false); return; }
+      const ratings = [...new Set(picks.map(item => item.card.r))].sort((a, b) => a - b);
+      showToast(L("🏠 Club lezen…", "🏠 Reading club…"), true);
+      const owned = await loadClubOwned(ratings);
+      const players = totwStockPlayers(max, owned);
+      if (!players.length) { showToast(L("🏠 Je hebt al deze TOTW's al 👍", "🏠 You already have all these TOTWs 👍"), true); return; }
+      const id = "totw-stock";
+      const stock = getStock();
+      for (let i = stock.length - 1; i >= 0; i--) if (stock[i].id === id) stock.splice(i, 1);
+      stock.push({
+        id, type: "players", mode: "bin", totwStock: max, clubStock: true,
+        fodderRating: ratings[0], fodderRatings: ratings,
+        name: L("📦 TOTW club stock", "📦 TOTW club stock"),
+        createdAt: Date.now(), profit: null, windows: [], players, done: {}
+      });
+      saveStock();
+      startRun(id);
+      showToast(L(`📦 ${players.length} TOTW's die je nog niet hebt (${picks.length - players.length} overgeslagen)`, `📦 ${players.length} TOTWs you don't have yet (${picks.length - players.length} skipped)`), true);
+    } catch (error) {
+      console.warn("Price Watch:", error);
+      showToast(L(`TOTW club stock mislukt: ${error.message}`, `TOTW club stock failed: ${error.message}`), false);
+    } finally {
+      totwStockBusy = false;
+      listeners.forEach(listener => listener());
+    }
   }
 
   async function updateFodderInventory() {
@@ -9296,7 +9347,7 @@ function priceWatchMain(SCRIPT_VERSION) {
     totwMax.placeholder = L("bijv. 13750", "e.g. 13750");
     totwMax.title = L("Je max prijs voor elke TOTW-kaart", "Your max price for any TOTW card");
     totwLabel.append(el("span", "pt-muted", L("📦 TOTW · max prijs", "📦 TOTW · max price")), totwMax);
-    const totwGo = el("button", "pt-watch-refresh", L("🔍 Alle TOTW's", "🔍 All TOTWs"));
+    const totwGo = el("button", "pt-watch-refresh", L("🔍 Snipe alle", "🔍 Snipe all"));
     totwGo.type = "button";
     totwGo.title = L("Zet één filter klaar: alle TOTW-kaarten tot je max prijs (Direct kopen of Bieden, zoals bij \"Zoeken op\"). Zoeken en kopen doe je zelf.", "Sets up one filter: all TOTW cards up to your max price (Buy Now or Bid, as in \"Search by\"). You search and buy yourself.");
     const totwNote = el("span", "pt-muted");
@@ -9312,7 +9363,15 @@ function priceWatchMain(SCRIPT_VERSION) {
         showToast(L("TOTW-filter klaarzetten mislukt", "Setting up the TOTW filter failed"), false);
       }
     });
-    totwRow.append(totwLabel, totwGo, totwNote);
+    const totwStock = el("button", "pt-watch-refresh pt-cycle-btn", "🏠 Club stock");
+    totwStock.type = "button";
+    totwStock.title = L("Speler voor speler: elke TOTW die je nog niet hebt, allemaal met jouw max BIN, goedkoopste eerst. Alleen TOTW's met een FUT.GG-prijs tot 10% boven je max. Zoeken en kopen doe je zelf.", "Player by player: every TOTW you don't have yet, all with your max BIN, cheapest first. Only TOTWs with a FUT.GG price up to 10% above your max. You search and buy yourself.");
+    totwStock.addEventListener("click", () => {
+      const max = readTotwMax();
+      if (!max) { showToast(L("Vul eerst je max prijs voor TOTW in", "Enter your TOTW max price first"), false); return; }
+      startTotwStock(max);
+    });
+    totwRow.append(totwLabel, totwStock, totwGo, totwNote);
 
     // Ticked ratings; until you tick something yourself: every rating with a target.
     function cycleSelection() {
@@ -9352,6 +9411,9 @@ function priceWatchMain(SCRIPT_VERSION) {
       to.value = state.to;
       mode.value = state.mode === "bin" ? "bin" : "bid";
       totwMax.value = state.totwMax || "";
+      totwStock.disabled = totwStockBusy;
+      const totwCount = state.totwMax ? totwStockPicks(state.totwMax).length : 0;
+      totwStock.textContent = totwStockBusy ? L("⏳ Club lezen…", "⏳ Reading club…") : `🏠 Club stock${totwCount ? ` (${totwCount})` : ""}`;
       totwNote.textContent = state.totwMax ? L(`winst vanaf ${priceFormat.format(roundUpToStep(state.totwMax / (1 - EA_TAX)))}`, `profit from ${priceFormat.format(roundUpToStep(state.totwMax / (1 - EA_TAX)))}`) : "";
       refresh.disabled = fodderMarketLoading;
       inventory.disabled = !!fodderInventoryProgress;
